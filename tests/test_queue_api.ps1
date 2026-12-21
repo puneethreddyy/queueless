@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ServerExe = "",
     [int]$Port = 18080
 )
@@ -396,9 +396,9 @@ try {
     Assert-True ($svcFlags.Json.staffAuthRequired -eq $true -and $svcFlags.Json.requireAuth -eq $false) "P8 staffAuthRequired auto-enabled with guest students allowed" $svcFlags.Body
     Assert-True ($unauthQueue.Status -eq 401 -and $unauthAnalytics.Status -eq 401) "P8 unauthenticated staff and analytics APIs blocked -> 401" "q=$($unauthQueue.Status) a=$($unauthAnalytics.Status)"
 
-    # Self-registration is disabled (403)
+    # Self-registration is disabled (403) — students enter as guest without login
     $regBlocked = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Random User","email":"random@campus.edu","password":"Password!123"}'
-    Assert-True ($regBlocked.Status -eq 403) "P8 self-registration disabled -> 403" $regBlocked.Body
+    Assert-True ($regBlocked.Status -eq 403) "P8 student self-registration disabled -> 403" $regBlocked.Body
 
     # Single-staff limit: restarting with a different admin email must NOT create a second staff account
     Stop-TestServer $serverProc
@@ -442,7 +442,7 @@ try {
     $stuJs = Get-Content (Join-Path $repoRoot "frontend\script.js") -Raw
     $stfHtml = Get-Content (Join-Path $repoRoot "frontend\staff.html") -Raw
     $admHtml = Get-Content (Join-Path $repoRoot "frontend\admin.html") -Raw
-    Assert-True ($portalHtml -match 'continueGuestBtn' -and $portalHtml -match 'staffLoginForm' -and $portalHtml -notmatch 'studentAuthForm') "P8 portal has guest student button and single staff login only" "Unexpected auth form"
+    Assert-True ($portalHtml -match 'continueGuestBtn' -and $portalHtml -match 'staffLoginForm' -and $portalHtml -notmatch 'studentLoginForm|studentRegisterForm') "P8 two-column portal has guest student entry and single staff login only" "Unexpected auth form"
     Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel|authModal') -and ($stuJs -notmatch 'staff\.html|admin\.html|authModal')) "P8 student UI has zero login modals and zero staff/analytics links" "Found forbidden reference"
     Assert-True ($stfHtml -match 'admin\.html' -and $stfHtml -notmatch 'student\.html|Student View' -and $admHtml -notmatch 'student\.html|Student View') "P8 staff and analytics UIs stay isolated from student dashboard" "Found student dashboard link"
 

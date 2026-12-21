@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "civetweb.h"
+#include "canteen.h"
 #include "crypto.h"
 #include "database.h"
 #include "queue.h"
@@ -791,7 +792,7 @@ static long long getLocalMidnightUnix(void)
 
 /* ---------- Auth APIs ---------- */
 
-/* POST /api/auth/register — Disabled: students use guest access, single staff account only */
+/* POST /api/auth/register — Disabled: students enter as guest without login; single staff account only */
 static int registerHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -805,7 +806,7 @@ static int registerHandler(struct mg_connection *conn, void *cbdata)
 
     appendAuditLog("blocked", "auth_failed", "", "", "Blocked self-registration attempt");
     return sendJson(conn, 403, "Forbidden",
-                    "{\"success\":false,\"error\":\"Account registration is disabled. Students continue as guest without login; only the single staff admin account can sign in.\"}");
+                    "{\"success\":false,\"error\":\"Student signup is disabled. Students enter directly as guest without login; only the single staff account can sign in.\"}");
 }
 
 /* POST /api/auth/login — Authenticate user with PBKDF2-HMAC-SHA256 */
@@ -857,7 +858,7 @@ static int loginHandler(struct mg_connection *conn, void *cbdata)
     {
         appendAuditLog(email, "auth_failed", "", "", "Non-staff login rejected");
         return sendJson(conn, 403, "Forbidden",
-                        "{\"success\":false,\"error\":\"Only the staff admin account can sign in. Students continue as guest.\"}");
+                        "{\"success\":false,\"error\":\"Only the staff account can sign in. Students enter directly as guest.\"}");
     }
 
     long long now = (long long)time(NULL);
@@ -1343,6 +1344,9 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
     const char *actor = callerIsStaff ? staffActor : (signedIn ? user.email : "anonymous");
     appendAuditLog(actor, "cancel", svc.code, cancelled.token, "Cancelled token");
 
+    if (strcmp(svc.code, "canteen") == 0)
+        canteenSyncOrderStatusByToken(cancelled.token, "cancelled", actor, NULL, 0);
+
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
              "\"service\":\"%s\",\"status\":\"cancelled\","
@@ -1590,6 +1594,9 @@ static int callNextHandler(struct mg_connection *conn, void *cbdata)
     snprintf(det, sizeof(det), "Served at Counter %d", called.counterId);
     appendAuditLog(actor, "call_next", serviceCode, called.token, det);
 
+    if (strcmp(serviceCode, "canteen") == 0)
+        canteenSyncOrderStatusByToken(called.token, "served", actor, NULL, 0);
+
     char response[256];
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -1653,6 +1660,9 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
     char det[64];
     snprintf(det, sizeof(det), "Served at Counter %d", served.counterId);
     appendAuditLog(actor, "serve", svc.code, served.token, det);
+
+    if (strcmp(svc.code, "canteen") == 0)
+        canteenSyncOrderStatusByToken(served.token, "served", actor, NULL, 0);
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -1721,6 +1731,9 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Could not skip token\"}");
 
     appendAuditLog(actor, "skip", svc.code, skipped.token, "Skipped waiting token");
+
+    if (strcmp(svc.code, "canteen") == 0)
+        canteenSyncOrderStatusByToken(skipped.token, "skipped", actor, NULL, 0);
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -2000,6 +2013,451 @@ static int analyticsHandler(struct mg_connection *conn, void *cbdata)
     return 1;
 }
 
+/* ---------- Canteen Intelligence APIs (CANTEEN ONLY) ---------- */
+
+static int extractJsonDoubleField(const char *body, const char *fieldName,
+                                  double *outValue)
+{
+    char needle[48];
+    int nLen = snprintf(needle, sizeof(needle), "\"%s\"", fieldName);
+    if (nLen <= 0) return 0;
+
+    const char *key = body;
+    while ((key = strstr(key, needle)) != NULL)
+    {
+        const char *p = key + (size_t)nLen;
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
+        if (*p == ':')
+        {
+            p++;
+            while (*p != '\0' && isspace((unsigned char)*p)) p++;
+            if (!isdigit((unsigned char)*p) && *p != '-') return -1;
+            char *endPtr = NULL;
+            double val = strtod(p, &endPtr);
+            if (endPtr == p) return -1;
+            *outValue = val;
+            return 1;
+        }
+        key += (size_t)nLen;
+    }
+    return 0;
+}
+
+static int extractJsonBoolOrIntField(const char *body, const char *fieldName,
+                                     int *outValue)
+{
+    char needle[48];
+    int nLen = snprintf(needle, sizeof(needle), "\"%s\"", fieldName);
+    if (nLen <= 0) return 0;
+
+    const char *key = body;
+    while ((key = strstr(key, needle)) != NULL)
+    {
+        const char *p = key + (size_t)nLen;
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
+        if (*p == ':')
+        {
+            p++;
+            while (*p != '\0' && isspace((unsigned char)*p)) p++;
+            if (strncmp(p, "true", 4) == 0) { *outValue = 1; return 1; }
+            if (strncmp(p, "false", 5) == 0) { *outValue = 0; return 1; }
+            if (*p == '1') { *outValue = 1; return 1; }
+            if (*p == '0') { *outValue = 0; return 1; }
+            return -1;
+        }
+        key += (size_t)nLen;
+    }
+    return 0;
+}
+
+/* Parse {"items":[{"menuItemId":1,"quantity":2}, ...]} dynamically */
+static CanteenOrderRequestItem *parseOrderItemsJson(const char *body, size_t *outCount)
+{
+    *outCount = 0;
+    const char *arr = strstr(body, "\"items\"");
+    if (!arr) return NULL;
+    arr = strchr(arr, '[');
+    if (!arr) return NULL;
+    const char *end = strchr(arr, ']');
+    if (!end) return NULL;
+
+    size_t cap = 4;
+    CanteenOrderRequestItem *list =
+        (CanteenOrderRequestItem *)malloc(cap * sizeof(CanteenOrderRequestItem));
+    if (!list) return NULL;
+
+    const char *p = arr + 1;
+    while (p < end)
+    {
+        const char *objStart = strchr(p, '{');
+        if (!objStart || objStart >= end) break;
+        const char *objEnd = strchr(objStart, '}');
+        if (!objEnd || objEnd > end) break;
+
+        size_t objLen = (size_t)(objEnd - objStart + 1);
+        char *objBuf = (char *)malloc(objLen + 1);
+        if (!objBuf) { free(list); *outCount = 0; return NULL; }
+        memcpy(objBuf, objStart, objLen);
+        objBuf[objLen] = '\0';
+
+        int idVal = 0, qtyVal = 0;
+        int gotId = extractJsonIntField(objBuf, "menuItemId", &idVal);
+        int gotQty = extractJsonIntField(objBuf, "quantity", &qtyVal);
+        free(objBuf);
+
+        if (gotId != 1 || gotQty != 1)
+        {
+            free(list);
+            *outCount = 0;
+            return NULL;
+        }
+
+        if (*outCount >= cap)
+        {
+            cap *= 2;
+            CanteenOrderRequestItem *tmp = (CanteenOrderRequestItem *)realloc(
+                list, cap * sizeof(CanteenOrderRequestItem));
+            if (!tmp) { free(list); *outCount = 0; return NULL; }
+            list = tmp;
+        }
+        list[*outCount].menuItemId = idVal;
+        list[*outCount].quantity = qtyVal;
+        (*outCount)++;
+
+        p = objEnd + 1;
+    }
+
+    if (*outCount == 0) { free(list); return NULL; }
+    return list;
+}
+
+static int canteenMenuHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+
+    char *json = canteenBuildMenuJson(0);
+    if (!json)
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not load canteen menu\"}");
+
+    sendJson(conn, 200, "OK", json);
+    free(json);
+    return 1;
+}
+
+static int canteenOrderHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+
+    if (strcmp(request->request_method, "GET") == 0)
+    {
+        char token[MAX_TOKEN_LEN] = {0};
+        if (!request->query_string ||
+            mg_get_var(request->query_string, strlen(request->query_string),
+                       "token", token, sizeof(token)) <= 0)
+        {
+            return sendJson(conn, 400, "Bad Request",
+                            "{\"success\":false,\"error\":\"Token is required\"}");
+        }
+        ServiceInfo svc;
+        int seq = 0;
+        if (!parseTokenWithService(token, &svc, &seq) || strcmp(svc.code, "canteen") != 0)
+        {
+            return sendJson(conn, 400, "Bad Request",
+                            "{\"success\":false,\"error\":\"Invalid canteen token format (expected CN001)\"}");
+        }
+        if (isRequireAuthEnabled())
+        {
+            Student ownerChk;
+            int aheadTmp = 0;
+            int stRc = getTokenStatusByCode("canteen", seq, &ownerChk, &aheadTmp, NULL, NULL);
+            if (stRc == QUEUE_NOT_FOUND)
+                return sendJson(conn, 404, "Not Found",
+                                "{\"success\":false,\"error\":\"Canteen order not found\"}");
+            char staffActor[128] = {0};
+            int callerIsStaff = isCallerStaff(conn, staffActor, sizeof(staffActor));
+            UserRecord user;
+            int signedIn = getCurrentUser(conn, &user);
+            if (!signedIn && !callerIsStaff)
+                return sendJson(conn, 401, "Unauthorized",
+                                "{\"success\":false,\"error\":\"Please sign in to view order status\"}");
+            if (!callerIsStaff && (ownerChk.ownerUserId == 0 || user.id != ownerChk.ownerUserId))
+                return sendJson(conn, 403, "Forbidden",
+                                "{\"success\":false,\"error\":\"You can only view your own canteen order\"}");
+        }
+        char sig[16];
+        ql_compute_ticket_signature(signingSecret, token, sig, sizeof(sig));
+        char *json = canteenBuildOrderStatusJson(token, sig);
+        if (!json)
+            return sendJson(conn, 404, "Not Found",
+                            "{\"success\":false,\"error\":\"Canteen order not found\"}");
+        sendJson(conn, 200, "OK", json);
+        free(json);
+        return 1;
+    }
+
+    if (strcmp(request->request_method, "POST") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET or POST method required\"}");
+
+    UserRecord user;
+    int signedIn = getCurrentUser(conn, &user);
+    if (isRequireAuthEnabled() && !signedIn)
+        return sendJson(conn, 401, "Unauthorized",
+                        "{\"success\":false,\"error\":\"Please sign in to place a canteen order\"}");
+    if (isRequireAuthEnabled() && signedIn && strcmp(user.role, "staff") == 0)
+        return sendJson(conn, 403, "Forbidden",
+                        "{\"success\":false,\"error\":\"Staff accounts cannot place student orders\"}");
+
+    char body[4097];
+    int len = readRequestBody(conn, body, 4096);
+    if (len <= 0)
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Order JSON body is required\"}");
+
+    size_t itemCount = 0;
+    CanteenOrderRequestItem *items = parseOrderItemsJson(body, &itemCount);
+    if (!items || itemCount == 0)
+    {
+        free(items);
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Select at least one valid menu item and quantity\"}");
+    }
+
+    char token[16] = {0};
+    char errMsg[192] = {0};
+    int httpCode = canteenPlaceOrder(signedIn ? user.id : 0, items, itemCount,
+                                     token, sizeof(token), errMsg, sizeof(errMsg));
+    free(items);
+
+    if (httpCode != 200)
+    {
+        char escErr[256];
+        jsonEscapeString(errMsg, escErr, sizeof(escErr));
+        char resp[320];
+        snprintf(resp, sizeof(resp), "{\"success\":false,\"error\":\"%s\"}", escErr);
+        return sendJson(conn, httpCode,
+                        httpCode == 409 ? "Conflict" : (httpCode == 503 ? "Service Unavailable" : "Bad Request"),
+                        resp);
+    }
+
+    appendAuditLog(signedIn ? user.email : "anonymous", "join", "canteen", token, "Placed canteen menu order");
+    broadcastQueueEvent("join", "canteen");
+
+    char sig[16];
+    ql_compute_ticket_signature(signingSecret, token, sig, sizeof(sig));
+    char *json = canteenBuildOrderStatusJson(token, sig);
+    if (!json)
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Order placed but status unavailable\"}");
+
+    sendJson(conn, 200, "OK", json);
+    free(json);
+    return 1;
+}
+
+static int canteenOrderStatusHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char body[513];
+    int len = readRequestBody(conn, body, 512);
+    if (len <= 0)
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"JSON body with token and status required\"}");
+
+    char token[MAX_TOKEN_LEN] = {0};
+    char newStatus[24] = {0};
+    if (extractJsonStringField(body, "token", token, sizeof(token)) != 1 ||
+        extractJsonStringField(body, "status", newStatus, sizeof(newStatus)) != 1)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Both token and status are required\"}");
+    }
+
+    char errMsg[192] = {0};
+    int code = canteenSyncOrderStatusByToken(token, newStatus, actor,
+                                             errMsg, sizeof(errMsg));
+    if (code != 200)
+    {
+        char escErr[256];
+        jsonEscapeString(errMsg[0] ? errMsg : "Could not update order status", escErr, sizeof(escErr));
+        char resp[320];
+        snprintf(resp, sizeof(resp), "{\"success\":false,\"error\":\"%s\"}", escErr);
+        return sendJson(conn, code, code == 409 ? "Conflict" : (code == 404 ? "Not Found" : "Bad Request"), resp);
+    }
+
+    appendAuditLog(actor, newStatus, "canteen", token, "Updated canteen order status");
+    broadcastQueueEvent(newStatus, "canteen");
+
+    char resp[192];
+    snprintf(resp, sizeof(resp),
+             "{\"success\":true,\"token\":\"%s\",\"status\":\"%s\"}",
+             token, newStatus);
+    return sendJson(conn, 200, "OK", resp);
+}
+
+static int canteenDashboardHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char *json = canteenBuildDashboardJson();
+    if (!json)
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not build canteen dashboard\"}");
+
+    sendJson(conn, 200, "OK", json);
+    free(json);
+    return 1;
+}
+
+static int canteenMetricsHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char *json = canteenBuildMetricsJson();
+    if (!json)
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not compute canteen metrics\"}");
+
+    sendJson(conn, 200, "OK", json);
+    free(json);
+    return 1;
+}
+
+static int canteenStationHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char body[257];
+    if (readRequestBody(conn, body, 256) <= 0)
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"JSON body required\"}");
+
+    int id = 0, avail = 1;
+    if (extractJsonIntField(body, "id", &id) != 1 ||
+        extractJsonBoolOrIntField(body, "available", &avail) != 1)
+    {
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"id and available required\"}");
+    }
+
+    char errMsg[128] = {0};
+    int code = canteenUpdateStationAvailability(id, avail, errMsg, sizeof(errMsg));
+    if (code != 200)
+        return sendJson(conn, code, "Not Found", "{\"success\":false,\"error\":\"Station not found\"}");
+
+    appendAuditLog(actor, "station_updated", "canteen", "", avail ? "Station enabled" : "Station unavailable");
+    broadcastQueueEvent("station_updated", "canteen");
+    return sendJson(conn, 200, "OK", "{\"success\":true}");
+}
+
+static int canteenChefHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char body[257];
+    if (readRequestBody(conn, body, 256) <= 0)
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"JSON body required\"}");
+
+    int id = 0, avail = 1, stId = -1;
+    if (extractJsonIntField(body, "id", &id) != 1 ||
+        extractJsonBoolOrIntField(body, "available", &avail) != 1)
+    {
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"id and available required\"}");
+    }
+    int parsedSt = 0;
+    if (extractJsonIntField(body, "stationId", &parsedSt) == 1)
+        stId = parsedSt;
+
+    char errMsg[128] = {0};
+    int code = canteenUpdateChef(id, avail, stId, errMsg, sizeof(errMsg));
+    if (code != 200)
+        return sendJson(conn, code, "Not Found", "{\"success\":false,\"error\":\"Chef not found\"}");
+
+    appendAuditLog(actor, "chef_updated", "canteen", "", avail ? "Chef available" : "Chef unavailable");
+    broadcastQueueEvent("chef_updated", "canteen");
+    return sendJson(conn, 200, "OK", "{\"success\":true}");
+}
+
+static int canteenMenuUpdateHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor))) return 1;
+
+    char body[513];
+    if (readRequestBody(conn, body, 512) <= 0)
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"JSON body required\"}");
+
+    CanteenMenuItem upd;
+    memset(&upd, 0, sizeof(upd));
+    if (extractJsonIntField(body, "id", &upd.id) != 1)
+        return sendJson(conn, 400, "Bad Request", "{\"success\":false,\"error\":\"Menu item id required\"}");
+
+    int hasAvail = extractJsonBoolOrIntField(body, "available", &upd.available) == 1;
+    int hasPrice = extractJsonDoubleField(body, "price", &upd.price) == 1;
+    int hasIndiv = extractJsonDoubleField(body, "individualPrepMin", &upd.individualPrepMin) == 1;
+    int hasBatch = extractJsonDoubleField(body, "batchPrepMin", &upd.batchPrepMin) == 1;
+    int hasMaxB = extractJsonIntField(body, "maxBatchCapacity", &upd.maxBatchCapacity) == 1;
+    int hasExtra = extractJsonDoubleField(body, "extraQtyMin", &upd.extraQtyMin) == 1;
+    int hasHold = extractJsonDoubleField(body, "maxBatchHoldMin", &upd.maxBatchHoldMin) == 1;
+
+    char errMsg[128] = {0};
+    int code = canteenUpdateMenuItem(&upd, hasAvail, hasPrice, hasIndiv, hasBatch,
+                                     hasMaxB, hasExtra, hasHold, errMsg, sizeof(errMsg));
+    if (code != 200)
+        return sendJson(conn, code, code == 404 ? "Not Found" : "Bad Request",
+                        "{\"success\":false,\"error\":\"Could not update menu item\"}");
+
+    appendAuditLog(actor, "menu_updated", "canteen", "", "Updated canteen menu item");
+    broadcastQueueEvent("menu_updated", "canteen");
+    return sendJson(conn, 200, "OK", "{\"success\":true}");
+}
+
 static void seedAdminFromEnv(void)
 {
     const char *email = getenv("QUEUELESS_ADMIN_EMAIL");
@@ -2040,6 +2498,12 @@ int main(void)
     if (!initializeQueue())
     {
         printf("QueueLess database initialization failed!\n");
+        return 1;
+    }
+
+    if (!initCanteenModule())
+    {
+        printf("Canteen intelligence module initialization failed!\n");
         return 1;
     }
 
@@ -2096,6 +2560,16 @@ int main(void)
     mg_set_request_handler(ctx, "/api/resume", resumeHandler, NULL);
     mg_set_request_handler(ctx, "/api/service/counters", countersHandler, NULL);
     mg_set_request_handler(ctx, "/api/analytics", analyticsHandler, NULL);
+
+    /* Canteen Intelligence APIs (CANTEEN ONLY) */
+    mg_set_request_handler(ctx, "/api/canteen/menu", canteenMenuHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/order", canteenOrderHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/order/status", canteenOrderStatusHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/dashboard", canteenDashboardHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/metrics", canteenMetricsHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/station", canteenStationHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/chef", canteenChefHandler, NULL);
+    mg_set_request_handler(ctx, "/api/canteen/menu/update", canteenMenuUpdateHandler, NULL);
 
     /* Real-time WebSocket endpoint */
     mg_set_websocket_handler(ctx, "/ws",

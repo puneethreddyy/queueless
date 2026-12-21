@@ -62,3 +62,111 @@ INSERT OR IGNORE INTO services (code, prefix, name, description, base_avg_minute
     ('xerox',   'XR', 'Xerox & Printing Shop', 'Document printing, binding, and photocopy desk.',       4, 1, 0),
     ('admin',   'AD', 'Admin Office',          'Certificates, ID cards, and student inquiries.',        5, 1, 0),
     ('library', 'LB', 'Library Desk',          'Book issue, return, and clearance counter.',            2, 1, 0);
+
+-- ============================================================================
+-- Smart Canteen Waiting-Time Engine Tables (CANTEEN ONLY)
+-- Small-canteen single workflow: NO dine-in/takeaway, NO table management.
+-- Matches auto-migration & seed logic in backend/src/canteen.c
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS canteen_stations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL UNIQUE,
+    available INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS canteen_chefs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    station_id INTEGER NOT NULL DEFAULT 0,
+    available INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (station_id) REFERENCES canteen_stations(id)
+);
+
+CREATE TABLE IF NOT EXISTS canteen_menu (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL,
+    price REAL NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1,
+    station_id INTEGER NOT NULL,
+    individual_prep_min REAL NOT NULL,
+    batch_prep_min REAL NOT NULL,
+    max_batch_capacity INTEGER NOT NULL DEFAULT 1,
+    extra_qty_min REAL NOT NULL DEFAULT 1.0,
+    max_batch_hold_min REAL NOT NULL DEFAULT 3.0,
+    FOREIGN KEY (station_id) REFERENCES canteen_stations(id)
+);
+
+CREATE TABLE IF NOT EXISTS canteen_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT NOT NULL UNIQUE,
+    service_seq INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',      -- 'waiting' | 'preparing' | 'ready' | 'served' | 'skipped' | 'cancelled'
+    total_price REAL NOT NULL DEFAULT 0,
+    placed_at INTEGER NOT NULL,
+    prep_started_at INTEGER NOT NULL DEFAULT 0,
+    actual_ready_at INTEGER NOT NULL DEFAULT 0,
+    served_at INTEGER NOT NULL DEFAULT 0,
+    predicted_prep_min REAL NOT NULL DEFAULT 0,
+    predicted_food_ready_at INTEGER NOT NULL DEFAULT 0,
+    batch_savings_min REAL NOT NULL DEFAULT 0,
+    blocked_reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS canteen_order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL,
+    menu_item_id INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    unit_price REAL NOT NULL,
+    quantity INTEGER NOT NULL,
+    station_id INTEGER NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES canteen_orders(id) ON DELETE CASCADE,
+    FOREIGN KEY (menu_item_id) REFERENCES canteen_menu(id)
+);
+
+CREATE TABLE IF NOT EXISTS canteen_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    station_id INTEGER NOT NULL,
+    chef_id INTEGER NOT NULL DEFAULT 0,
+    menu_item_id INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    tokens_csv TEXT NOT NULL,
+    total_quantity INTEGER NOT NULL,
+    is_batch INTEGER NOT NULL DEFAULT 0,
+    naive_duration_min REAL NOT NULL,
+    planned_duration_min REAL NOT NULL,
+    batch_savings_min REAL NOT NULL DEFAULT 0,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    task_status TEXT NOT NULL DEFAULT 'upcoming' -- 'active' | 'upcoming' | 'blocked'
+);
+
+CREATE TABLE IF NOT EXISTS canteen_status_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL,
+    token TEXT NOT NULL,
+    from_status TEXT NOT NULL,
+    to_status TEXT NOT NULL,
+    changed_by TEXT NOT NULL,
+    changed_at INTEGER NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES canteen_orders(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS canteen_prep_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL,
+    token TEXT NOT NULL,
+    menu_item_id INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    station_id INTEGER NOT NULL,
+    quantity INTEGER NOT NULL,
+    is_batch INTEGER NOT NULL DEFAULT 0,
+    predicted_prep_min REAL NOT NULL,
+    actual_prep_min REAL NOT NULL,
+    error_min REAL NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
