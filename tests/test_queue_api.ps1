@@ -298,6 +298,59 @@ try {
         $ws.Dispose()
     }
 
+    # Phase 5 & 6: Multi-Service queues, counters, isolation & smart ETA
+    Write-Host "`n--- PHASE 5 & 6: Multiple Services, Counters & Smart ETA ---"
+    $svcList = Invoke-Api "GET" "$baseUrl/api/services"
+    Assert-True ($svcList.Status -eq 200 -and $svcList.Json.services.Count -eq 5) "P5 GET /api/services returns 5 services" $svcList.Body
+
+    # Unknown service and unknown prefix rejected cleanly
+    $badSvc = Invoke-Api "POST" "$baseUrl/api/join?service=unknown"
+    $badPrefix = Invoke-Api "GET" "$baseUrl/api/status?token=ZZ001"
+    Assert-True ($badSvc.Status -eq 400) "P5 unknown service code -> 400" $badSvc.Body
+    Assert-True ($badPrefix.Status -eq 400) "P5 unknown token prefix ZZ001 -> 400" $badPrefix.Body
+
+    # Canteen (CN, 2 counters, 2 min baseline) and Xerox (XR, 1 counter, 4 min baseline) stay isolated from QL
+    $cn1 = Invoke-Api "POST" "$baseUrl/api/join?service=canteen"
+    $cn2 = Invoke-Api "POST" "$baseUrl/api/join?service=canteen"
+    $cn3 = Invoke-Api "POST" "$baseUrl/api/join?service=canteen"
+    $xr1 = Invoke-Api "POST" "$baseUrl/api/join?service=xerox"
+    $xr2 = Invoke-Api "POST" "$baseUrl/api/join?service=xerox"
+    Assert-True ($cn1.Json.token -eq "CN001" -and $cn1.Json.peopleAhead -eq 0 -and $cn1.Json.estimatedWait -eq 0) "P5 canteen CN001 (0 ahead, 0 min)" $cn1.Body
+    Assert-True ($cn3.Json.token -eq "CN003" -and $cn3.Json.peopleAhead -eq 2 -and $cn3.Json.estimatedWait -eq 2) "P6 canteen CN003 scales wait for 2 counters (2 ahead * 2m / 2 = 2m)" $cn3.Body
+    Assert-True ($xr2.Json.token -eq "XR002" -and $xr2.Json.peopleAhead -eq 1 -and $xr2.Json.estimatedWait -eq 4) "P5 xerox XR002 isolated from canteen (1 ahead, 4m)" $xr2.Body
+
+    # Pause canteen only -> general still accepts joins!
+    $pauseCn = Invoke-Api "POST" "$baseUrl/api/pause?service=canteen"
+    $cnBlocked = Invoke-Api "POST" "$baseUrl/api/join?service=canteen"
+    $qlStillOpen = Invoke-Api "POST" "$baseUrl/api/join?service=general"
+    Assert-True ($pauseCn.Status -eq 200 -and $cnBlocked.Status -eq 503 -and $qlStillOpen.Status -eq 200) "P5 pausing canteen blocks CN only, QL stays open" "$($cnBlocked.Status) | $($qlStillOpen.Status)"
+    Invoke-Api "POST" "$baseUrl/api/resume?service=canteen" | Out-Null
+
+    # Call next on canteen counter 2 leaves XR001 untouched
+    $cnCall = Invoke-Api "POST" "$baseUrl/api/call-next?service=canteen&counter=2"
+    $xrCheck = Invoke-Api "GET" "$baseUrl/api/status?token=XR001"
+    Assert-True ($cnCall.Status -eq 200 -and $cnCall.Json.token -eq "CN001" -and $cnCall.Json.counterId -eq 2) "P5 call-next canteen served CN001 at Counter 2" $cnCall.Body
+    Assert-True ($xrCheck.Status -eq 200 -and $xrCheck.Json.status -eq "waiting" -and $xrCheck.Json.peopleAhead -eq 0) "P5 xerox XR001 unaffected by canteen call-next" $xrCheck.Body
+
+    # Update xerox active counters (1 -> 2), reject invalid (0 or 11), verify persistence across restart
+    $badCtrLow = Invoke-Api "POST" "$baseUrl/api/service/counters?service=xerox&counters=0"
+    $badCtrHigh = Invoke-Api "POST" "$baseUrl/api/service/counters?service=xerox&counters=11"
+    $goodCtr = Invoke-Api "POST" "$baseUrl/api/service/counters?service=xerox&counters=2"
+    Assert-True ($badCtrLow.Status -eq 400 -and $badCtrHigh.Status -eq 400) "P5 invalid counter counts -> 400" "$($badCtrLow.Status) | $($badCtrHigh.Status)"
+    Assert-True ($goodCtr.Status -eq 200 -and $goodCtr.Json.activeCounters -eq 2) "P5 update xerox counters to 2 -> 200" $goodCtr.Body
+
+    # Seed historical served timestamps (5 min apart) for library (baseline 2 min) to prove smart ETA switches to historical
+    Stop-TestServer $serverProc
+    $serverProc = $null
+    $baseTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1800
+    & sqlite3.exe $testDb "INSERT INTO students (number, token, active, service_code, service_seq, joined_at, served_at, counter_id) VALUES (901, 'LB001', 2, 'library', 1, $($baseTs - 60), $baseTs, 1), (902, 'LB002', 2, 'library', 2, $($baseTs - 30), $($baseTs + 300), 1), (903, 'LB003', 2, 'library', 3, $baseTs, $($baseTs + 600), 1), (904, 'LB004', 2, 'library', 4, $($baseTs + 60), $($baseTs + 900), 1);"
+    $serverProc = Start-TestServer $testDb
+    $xrPersisted = Invoke-Api "GET" "$baseUrl/api/status?token=XR002"
+    $lb5 = Invoke-Api "POST" "$baseUrl/api/join?service=library"
+    $lb6 = Invoke-Api "POST" "$baseUrl/api/join?service=library"
+    Assert-True ($xrPersisted.Json.activeCounters -eq 2 -and $xrPersisted.Json.estimatedWait -eq 2) "P6 xerox counters persisted across restart (1 ahead * 4m / 2 = 2m)" $xrPersisted.Body
+    Assert-True ($lb5.Json.token -eq "LB005" -and $lb6.Json.token -eq "LB006" -and $lb6.Json.estimateSource -eq "historical" -and $lb6.Json.avgMinutes -eq 5.0 -and $lb6.Json.estimatedWait -eq 5) "P6 library smart ETA uses historical 5.0m avg (3 samples)" $lb6.Body
+
     # Staff Authorization test with QUEUELESS_STAFF_KEY enabled
     Write-Host "`n--- PHASE 3: Staff Authorization (QUEUELESS_STAFF_KEY) ---"
     Stop-TestServer $serverProc
@@ -310,9 +363,10 @@ try {
     $uSkip = Invoke-Api "POST" "$baseUrl/api/skip?token=QL006"
     $uPause = Invoke-Api "POST" "$baseUrl/api/pause"
     $uResume = Invoke-Api "POST" "$baseUrl/api/resume"
+    $uCounters = Invoke-Api "POST" "$baseUrl/api/service/counters?service=xerox&counters=3"
     $badKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = "wrong-key" }
     $goodKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = $staffKey }
-    Assert-True ($uQueue.Status -eq 401 -and $uCall.Status -eq 401 -and $uServe.Status -eq 401 -and $uSkip.Status -eq 401 -and $uPause.Status -eq 401 -and $uResume.Status -eq 401) "P3 unauthenticated staff endpoints -> 401" "q=$($uQueue.Status) c=$($uCall.Status) sv=$($uServe.Status) sk=$($uSkip.Status) p=$($uPause.Status) r=$($uResume.Status)"
+    Assert-True ($uQueue.Status -eq 401 -and $uCall.Status -eq 401 -and $uServe.Status -eq 401 -and $uSkip.Status -eq 401 -and $uPause.Status -eq 401 -and $uResume.Status -eq 401 -and $uCounters.Status -eq 401) "P3/P5 unauthenticated staff endpoints -> 401" "q=$($uQueue.Status) c=$($uCall.Status) sv=$($uServe.Status) sk=$($uSkip.Status) p=$($uPause.Status) r=$($uResume.Status) ctr=$($uCounters.Status)"
     Assert-True ($badKey.Status -eq 401) "P3 wrong X-Staff-Key -> 401" $badKey.Body
     Assert-True ($goodKey.Status -eq 200 -and $goodKey.Json.authRequired -eq $true) "P3 valid X-Staff-Key -> 200 authRequired=true" $goodKey.Body
 
@@ -337,6 +391,9 @@ try {
             Assert-True ($resp.Status -eq 200 -and $resp.Json.status -eq $expStatus -and $resp.Json.peopleAhead -eq $expAhead -and $resp.Json.estimatedWait -eq $expWait) "Existing DB copy $checkTok ($expStatus, $expAhead ahead, $expWait min)" $resp.Body
         }
     }
+    $origCount = [int](& sqlite3.exe $realDb "SELECT COUNT(*) FROM students;").Trim()
+    $copyMigratedCount = [int](& sqlite3.exe $copyDb "SELECT COUNT(*) FROM students WHERE service_code = 'general';").Trim()
+    Assert-True ($origCount -eq $copyMigratedCount) "Existing DB copy migrated all $origCount rows to general with zero loss" "orig=$origCount migrated=$copyMigratedCount"
 
     Write-Host "`n=== SUMMARY: $passed passed, $failed failed ===" -ForegroundColor Cyan
     if ($failed -gt 0) { exit 1 }

@@ -6,10 +6,14 @@
 const char *getDatabasePath(void);
 int initDatabase(void);
 int saveStudentToDatabase(Student student);
-int updateStudentInDatabase(int number, int active);
+int updateStudentInDatabase(int number, int active,
+                            long long servedAt, int counterId);
 int loadStudentsFromDatabase(Student students[], int maxStudents,
-                             int *totalStudents, int *nextNumber);
-int saveQueuePausedState(int paused);
-int loadQueuePausedState(int *paused);
+                             int *totalStudents, int *nextGlobalNumber);
+int loadServicesFromDatabase(ServiceInfo services[], int maxServices,
+                             int *totalServices);
+int updateServicePausedInDatabase(const char *serviceCode, int paused);
+int updateServiceCountersInDatabase(const char *serviceCode,
+                                    int activeCounters);
 
 #endif
