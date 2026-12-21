@@ -863,7 +863,7 @@ async function joinQueue(scrollToDashboard = false) {
     } catch (error) {
         console.error("Join Queue Error:", error);
         setConnectionState("offline");
-        showToast("Connection error", "Unable to reach the QueueLess server on localhost.", "error");
+        showToast("Connection error", "Unable to reach the QueueLess server right now.", "error");
     } finally {
         setBusy(false);
     }
