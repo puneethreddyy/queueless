@@ -1,3 +1,4 @@
+
 #include <stdio.h>
 #include "queue.h"
 #include "token.h"
@@ -11,7 +12,7 @@ void joinQueue()
 {
     if (totalStudents >= MAX_STUDENTS)
     {
-        printf("Queue is full!\n");
+        printf("\nQueue is full!\n");
         return;
     }
 
@@ -21,7 +22,8 @@ void joinQueue()
 
     students[totalStudents].active = 1;
 
-    printf("\nYour token is: %s\n", students[totalStudents].token);
+    printf("\nYour token is: %s\n",
+           students[totalStudents].token);
 
     nextNumber++;
     totalStudents++;
@@ -29,7 +31,7 @@ void joinQueue()
 
 void displayQueue()
 {
-    printf("\n----- CURRENT QUEUE -----\n");
+    printf("\n===== CURRENT QUEUE =====\n");
 
     int position = 1;
 
@@ -43,6 +45,11 @@ void displayQueue()
             position++;
         }
     }
+
+    if (position == 1)
+    {
+        printf("No students waiting!\n");
+    }
 }
 
 void callNext()
@@ -51,7 +58,8 @@ void callNext()
     {
         if (students[i].active == 1)
         {
-            printf("\nNow serving: %s\n", students[i].token);
+            printf("\nNow serving: %s\n",
+                   students[i].token);
 
             students[i].active = 0;
             return;
@@ -59,4 +67,45 @@ void callNext()
     }
 
     printf("\nNo students waiting!\n");
+}
+
+void cancelToken()
+{
+    int tokenNumber;
+    int found = 0;
+
+    printf("\nEnter token number to cancel (example: 2): ");
+
+    if (scanf("%d", &tokenNumber) != 1)
+    {
+        printf("Invalid input!\n");
+        return;
+    }
+
+    for (int i = 0; i < totalStudents; i++)
+    {
+        if (students[i].number == tokenNumber)
+        {
+            found = 1;
+
+            if (students[i].active == 1)
+            {
+                students[i].active = 0;
+
+                printf("\nToken %s cancelled successfully!\n",
+                       students[i].token);
+            }
+            else
+            {
+                printf("\nThis token is already served or cancelled.\n");
+            }
+
+            break;
+        }
+    }
+
+    if (found == 0)
+    {
+        printf("\nToken not found!\n");
+    }
 }

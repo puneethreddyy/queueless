@@ -1,3 +1,4 @@
+
 #ifndef QUEUE_H
 #define QUEUE_H
 
@@ -13,5 +14,6 @@ typedef struct
 void joinQueue();
 void displayQueue();
 void callNext();
+void cancelToken();
 
 #endif
