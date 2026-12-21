@@ -1,0 +1,91 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QueueLess | Smart Queue Management</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <header class="navbar">
+        <div class="logo">Queue<span>Less</span>.</div>
+        <nav>
+            <a href="#home">Home</a>
+            <a href="#services">Services</a>
+            <a href="#about">About</a>
+        </nav>
+        <button class="nav-btn">Get Started</button>
+    </header>
+
+    <main>
+        <section class="hero" id="home">
+            <div class="hero-content">
+                <p class="tag">SMART QUEUE MANAGEMENT</p>
+                <h1>Skip the line.<br><span>Not your time.</span></h1>
+                <p class="description">
+                    Join queues digitally, track your position
+                    and know exactly when it's your turn.
+                    Your time matters.
+                </p>
+
+                <div class="hero-buttons">
+                    <button class="primary-btn"
+                        onclick="joinQueue()">Join Queue</button>
+                    <button class="secondary-btn"
+                        onclick="checkQueue()">Check Status</button>
+                </div>
+            </div>
+
+            <div class="ticket-card">
+                <p class="ticket-label">YOUR QUEUE EXPERIENCE</p>
+                <h2>QL<span>001</span></h2>
+                <p class="ticket-status">Example digital ticket</p>
+
+                <div class="ticket-info">
+                    <div>
+                        <small>People Ahead</small>
+                        <h3>03</h3>
+                    </div>
+                    <div>
+                        <small>Est. Waiting</small>
+                        <h3>09 min</h3>
+                    </div>
+                </div>
+                <div class="progress-bar">
+                    <div></div>
+                </div>
+                <p class="ticket-footer">Simple. Smart. QueueLess.</p>
+            </div>
+        </section>
+
+        <section class="services" id="services">
+            <p class="tag">OUR SERVICES</p>
+            <h2>One platform. Multiple queues.</h2>
+
+            <div class="service-grid">
+                <div class="service-card">
+                    <h3>Campus Canteen</h3>
+                    <p>Order and wait without standing in line.</p>
+                </div>
+                <div class="service-card">
+                    <h3>Printing Shop</h3>
+                    <p>Join the queue and track your turn.</p>
+                </div>
+                <div class="service-card">
+                    <h3>Admin Office</h3>
+                    <p>Manage student service queues digitally.</p>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer id="about">
+        <p>© 2026 QueueLess. Built to give your time back.</p>
+    </footer>
+
+    <script src="script.js"></script>
+</body>
+</html>
+yes

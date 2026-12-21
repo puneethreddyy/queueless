@@ -129,3 +129,4 @@ int loadStudentsFromDatabase(Student students[], int maxStudents,
     sqlite3_close(db);
     return 1;
 }
+data

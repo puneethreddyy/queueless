@@ -1,0 +1,248 @@
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: 'Segoe UI', sans-serif;
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    background: #0b0d12;
+    color: #ffffff;
+}
+
+.navbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 24px 8%;
+    border-bottom: 1px solid #242630;
+}
+
+.logo {
+    font-size: 27px;
+    font-weight: bold;
+}
+
+.logo span {
+    color: #b7ff4a;
+}
+
+nav {
+    display: flex;
+    gap: 30px;
+}
+
+nav a {
+    color: #b9bbc5;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+nav a:hover {
+    color: #b7ff4a;
+}
+
+button {
+    cursor: pointer;
+    border: none;
+    border-radius: 8px;
+    font-weight: bold;
+}
+
+.nav-btn {
+    background: #b7ff4a;
+    color: #10120b;
+    padding: 12px 20px;
+}
+
+.hero {
+    min-height: 570px;
+    padding: 90px 10%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 50px;
+}
+
+.hero-content {
+    max-width: 550px;
+}
+
+.tag {
+    color: #b7ff4a;
+    font-size: 12px;
+    letter-spacing: 3px;
+    font-weight: bold;
+    margin-bottom: 22px;
+}
+
+.hero h1 {
+    font-size: clamp(45px, 6vw, 72px);
+    line-height: 1.1;
+    margin-bottom: 25px;
+}
+
+.hero h1 span {
+    color: #b7ff4a;
+}
+
+.description {
+    color: #a3a5b0;
+    font-size: 16px;
+    line-height: 1.8;
+    max-width: 460px;
+}
+
+.hero-buttons {
+    display: flex;
+    gap: 15px;
+    margin-top: 30px;
+}
+
+.primary-btn {
+    background: #b7ff4a;
+    color: #10120b;
+    padding: 16px 26px;
+}
+
+.secondary-btn {
+    background: transparent;
+    color: white;
+    border: 1px solid #555966;
+    padding: 16px 26px;
+}
+
+.ticket-card {
+    width: 340px;
+    padding: 35px;
+    background: #171a23;
+    border: 1px solid #343846;
+    border-radius: 18px;
+    box-shadow: 0 20px 60px #0008;
+}
+
+.ticket-label {
+    color: #a3a5b0;
+    font-size: 11px;
+    letter-spacing: 2px;
+}
+
+.ticket-card h2 {
+    font-size: 55px;
+    margin: 25px 0 5px;
+}
+
+.ticket-card h2 span {
+    color: #b7ff4a;
+}
+
+.ticket-status {
+    color: #a3a5b0;
+    font-size: 13px;
+}
+
+.ticket-info {
+    display: flex;
+    justify-content: space-between;
+    margin: 35px 0 25px;
+}
+
+.ticket-info small {
+    color: #a3a5b0;
+}
+
+.ticket-info h3 {
+    margin-top: 8px;
+    font-size: 23px;
+}
+
+.progress-bar {
+    height: 7px;
+    background: #343846;
+    border-radius: 10px;
+}
+
+.progress-bar div {
+    height: 100%;
+    width: 65%;
+    background: #b7ff4a;
+    border-radius: 10px;
+}
+
+.ticket-footer {
+    color: #b7ff4a;
+    text-align: center;
+    margin-top: 25px;
+    font-size: 12px;
+}
+
+.services {
+    padding: 70px 10%;
+    text-align: center;
+    background: #11141c;
+}
+
+.services h2 {
+    font-size: 32px;
+    margin-bottom: 40px;
+}
+
+.service-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 22px;
+}
+
+.service-card {
+    padding: 35px 25px;
+    background: #1a1e29;
+    border: 1px solid #303542;
+    border-radius: 12px;
+    text-align: left;
+}
+
+.service-card h3 {
+    margin-bottom: 15px;
+    color: #b7ff4a;
+}
+
+.service-card p {
+    color: #a3a5b0;
+    line-height: 1.7;
+}
+
+footer {
+    text-align: center;
+    padding: 30px;
+    color: #858895;
+    font-size: 13px;
+}
+
+@media (max-width: 800px) {
+    .navbar {
+        padding: 20px 5%;
+    }
+
+    nav {
+        display: none;
+    }
+
+    .hero {
+        padding: 65px 7%;
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .ticket-card {
+        width: 100%;
+    }
+
+    .service-grid {
+        grid-template-columns: 1fr;
+    }
+}
