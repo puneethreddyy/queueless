@@ -447,8 +447,9 @@ try {
     $stuHtml = Get-Content (Join-Path $repoRoot "frontend\index.html") -Raw
     $stuJs = Get-Content (Join-Path $repoRoot "frontend\script.js") -Raw
     $stfHtml = Get-Content (Join-Path $repoRoot "frontend\staff.html") -Raw
+    $admHtml = Get-Content (Join-Path $repoRoot "frontend\admin.html") -Raw
     Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel') -and ($stuJs -notmatch 'staff\.html|admin\.html')) "P7 student UI contains zero staff/analytics links" "Found forbidden reference"
-    Assert-True ($stfHtml -match 'admin\.html') "P7 staff UI retains Analytics (admin.html) link" "Missing admin.html link"
+    Assert-True ($stfHtml -match 'admin\.html' -and $stfHtml -notmatch 'index\.html|Student View' -and $admHtml -notmatch 'index\.html|Student View') "P7 staff and analytics UIs stay isolated from student view" "Found Student View or index.html link"
 
     # Verify passwords in SQLite are salted PBKDF2 hashes, never plaintext
     $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'alice@campus.edu';").Trim()
