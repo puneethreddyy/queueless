@@ -678,10 +678,11 @@ function bindEvents() {
         }
     });
 
-    el.lockBtn.addEventListener("click", () => {
+    el.lockBtn.addEventListener("click", async () => {
         setStaffKey("");
         lastSnapshot = null;
-        showAuthGate("Dashboard locked.");
+        await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+        window.location.href = "index.html?role=staff";
     });
 
     el.callNextBtn.addEventListener("click", callNext);

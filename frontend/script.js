@@ -343,11 +343,13 @@ async function loadServices() {
             servicesCache = data.services;
             renderServicesStrip();
             updateServiceHint();
+            return Boolean(data.requireAuth);
         }
     } catch (error) {
         console.error("Load Services Error:", error);
         setConnectionState("offline");
     }
+    return false;
 }
 
 /* ---------- Progress & Badges ---------- */
@@ -819,10 +821,14 @@ function closeAuthModal() {
     elements.authPasswordInput.value = "";
 }
 
-async function loadCurrentUser() {
+async function loadCurrentUser(requireAuth = false) {
     try {
         const resp = await fetch("/api/auth/me");
         if (!resp.ok) {
+            if (requireAuth) {
+                window.location.replace("index.html");
+                return;
+            }
             currentUser = null;
             elements.authOpenBtn.textContent = "Sign In";
             elements.authOpenBtn.classList.remove("hidden");
@@ -832,6 +838,11 @@ async function loadCurrentUser() {
         }
         const data = await resp.json();
         if (!data.success || !data.user) return;
+
+        if (data.user.role === "staff") {
+            window.location.replace("index.html");
+            return;
+        }
 
         currentUser = data.user;
         elements.authOpenBtn.classList.add("hidden");
@@ -903,8 +914,7 @@ async function submitAuthForm(event) {
 async function logoutUser() {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     currentUser = null;
-    await loadCurrentUser();
-    showToast("Signed out", "Your session has ended.", "info");
+    window.location.href = "index.html";
 }
 
 /* ---------- Real-time WebSocket + polling fallback ---------- */
@@ -989,10 +999,10 @@ function connectLiveUpdates() {
 }
 
 /* ---------- Boot ---------- */
-function init() {
+async function init() {
     bindEvents();
-    loadServices();
-    loadCurrentUser();
+    const requireAuth = await loadServices();
+    await loadCurrentUser(requireAuth);
 
     const saved = loadSavedMeta();
     if (saved) {

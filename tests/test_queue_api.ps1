@@ -443,13 +443,17 @@ try {
     Assert-True ($analyticsOk.Status -eq 200 -and $analyticsOk.Json.auditLogs.Count -ge 5 -and $analyticsOk.Json.hourly.Count -eq 24) "P7 /api/analytics returns 24 hourly buckets and audit logs" "logs=$($analyticsOk.Json.auditLogs.Count) hourly=$($analyticsOk.Json.hourly.Count)"
     Assert-True ($logoutStaff.Status -eq 200 -and $afterLogout.Status -eq 401) "P7 logout invalidates staff session -> 401" "logout=$($logoutStaff.Status) after=$($afterLogout.Status)"
 
-    # Static separation check: student UI contains zero staff/admin links; staff UI still has analytics link
-    $stuHtml = Get-Content (Join-Path $repoRoot "frontend\index.html") -Raw
+    # Static separation check: portal has both options; student UI has zero staff/analytics links; staff/analytics stay isolated from student dashboard
+    $portalHtml = Get-Content (Join-Path $repoRoot "frontend\index.html") -Raw
+    $stuHtml = Get-Content (Join-Path $repoRoot "frontend\student.html") -Raw
     $stuJs = Get-Content (Join-Path $repoRoot "frontend\script.js") -Raw
     $stfHtml = Get-Content (Join-Path $repoRoot "frontend\staff.html") -Raw
     $admHtml = Get-Content (Join-Path $repoRoot "frontend\admin.html") -Raw
-    Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel') -and ($stuJs -notmatch 'staff\.html|admin\.html')) "P7 student UI contains zero staff/analytics links" "Found forbidden reference"
-    Assert-True ($stfHtml -match 'admin\.html' -and $stfHtml -notmatch 'index\.html|Student View' -and $admHtml -notmatch 'index\.html|Student View') "P7 staff and analytics UIs stay isolated from student view" "Found Student View or index.html link"
+    Assert-True ($portalHtml -match 'selectStudentBtn' -and $portalHtml -match 'selectStaffBtn') "P8 login portal exposes both Student and Staff options" "Missing role cards"
+    Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel') -and ($stuJs -notmatch 'staff\.html|admin\.html')) "P8 student UI contains zero staff/analytics links" "Found forbidden reference"
+    Assert-True ($stfHtml -match 'admin\.html' -and $stfHtml -notmatch 'student\.html|Student View' -and $admHtml -notmatch 'student\.html|Student View') "P8 staff and analytics UIs stay isolated from student dashboard" "Found student dashboard link"
+    $svcMeta = Invoke-Api "GET" "$baseUrl/api/services"
+    Assert-True ($svcMeta.Json.requireAuth -eq $true -and $svcMeta.Json.staffAuthRequired -eq $true) "P8 /api/services reports auth flags accurately" $svcMeta.Body
 
     # Verify passwords in SQLite are salted PBKDF2 hashes, never plaintext
     $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'alice@campus.edu';").Trim()

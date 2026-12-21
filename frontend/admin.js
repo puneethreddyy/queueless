@@ -319,7 +319,7 @@ el.adminKeyForm.addEventListener("submit", async (e) => {
 el.adminLockBtn.addEventListener("click", async () => {
     setStaffKey("");
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    showAuthGate("Locked.");
+    window.location.href = "index.html?role=staff";
 });
 
 el.adminRefreshBtn.addEventListener("click", () => loadAnalytics(false));

@@ -27,7 +27,8 @@ flowchart LR
 ## Features Implemented
 
 - **5 independent campus queues** (`general`/`QL`, `canteen`/`CN`, `xerox`/`XR`, `admin`/`AD`, `library`/`LB`) with separate token numbering, pause state, and active counter counts.
-- **Student Dashboard (`/`):** Live service overview cards, join queue, instant token copy, saved active token in `localStorage`, optional student account sign-in (`My Tokens`), tamper-resistant **HMAC-SHA256 verification code**, printable ticket view, live position/progress bar, inline cancel confirmation, skipped/served/paused badges, and toast notifications.
+- **Unified Authentication Portal (`/`):** Dual-role entry page offering **Student** (Sign In / Create Account) and **Staff** (Staff Account or Access Key) portals, routing each role cleanly to its own workspace.
+- **Student Dashboard (`/student.html`):** Live service overview cards, join queue, instant token copy, saved active token in `localStorage`, `My Tokens`, tamper-resistant **receipt code**, printable ticket view, live position/progress bar, inline cancel confirmation, skipped/served/paused badges, and toast notifications — with zero staff/analytics links.
 - **Staff Operations Console (`/staff.html`):** Service switcher pills, active counter stepper (`1`–`10`), counter assignment dropdown, KPI cards, **Verify Ticket** panel, **Active Queue**, **Skipped**, and **Completed** tabs, **Call Next**, **Serve**, **Skip**, **Cancel**, **Pause/Resume**, and staff key / staff account auth gate.
 - **Admin Analytics & Audit Trail (`/admin.html`):** Daily & all-time KPIs, per-service breakdown cards, pure-CSS 24-hour Joins/Serves bar chart, and filterable SQLite audit log (latest 50 events).
 - **Security & Auth:** Portable **FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 + RFC 2898 PBKDF2-HMAC-SHA256** (100,000 iterations + per-user CSPRNG salt), hashed 256-bit sessions in SQLite (`HttpOnly; SameSite=Strict` cookie or `Bearer` token), student token ownership enforcement (`403` if another student tries to cancel), JSON escaping, `X-Content-Type-Options: nosniff`, and persistent HMAC ticket signing secret.
@@ -95,7 +96,8 @@ gcc -Wall -Wextra -Werror -Ibackend/include backend/src/main.c backend/src/queue
 .\queueless_server.exe
 ```
 
-- **Student Dashboard:** `http://localhost:8080`
+- **Sign-In Portal:** `http://localhost:8080`
+- **Student Dashboard:** `http://localhost:8080/student.html`
 - **Staff Operations Panel:** `http://localhost:8080/staff.html`
 - **Admin Analytics Panel:** `http://localhost:8080/admin.html`
 - **Live WebSocket Feed:** `ws://localhost:8080/ws`

@@ -3,463 +3,166 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>QueueLess | Smart Virtual Queue Management</title>
-    <meta name="description" content="Skip the physical line. Join queues digitally, track your live position, see estimated wait times, and cancel anytime with QueueLess.">
+    <title>QueueLess | Sign In Portal</title>
+    <meta name="description" content="Choose Student or Staff sign-in to access QueueLess virtual queue management.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=7">
+    <link rel="stylesheet" href="style.css?v=8">
+    <link rel="stylesheet" href="portal.css?v=8">
 </head>
 <body>
-    <!-- Subtle ambient glow background -->
     <div class="ambient-bg" aria-hidden="true">
         <div class="glow glow-lime"></div>
         <div class="glow glow-violet"></div>
         <div class="grid-overlay"></div>
     </div>
 
-    <!-- Navigation -->
-    <header class="navbar" id="top">
-        <a href="#home" class="logo" aria-label="QueueLess Home">
+    <header class="portal-header">
+        <a href="index.html" class="logo" aria-label="QueueLess Portal">
             <span class="logo-mark" aria-hidden="true">Q</span>
             <span class="logo-text">Queue<span>Less</span></span>
         </a>
-
-        <nav class="nav-links" id="navLinks" aria-label="Primary navigation">
-            <a href="#home">Home</a>
-            <a href="#dashboard">Dashboard</a>
-            <a href="#how-it-works">How It Works</a>
-            <a href="#features">Features</a>
-        </nav>
-
-        <div class="nav-actions">
-            <button type="button" class="btn btn-secondary btn-sm" id="authOpenBtn">Sign In</button>
-            <button type="button" class="btn btn-ghost btn-sm hidden" id="authLogoutBtn">Sign Out</button>
-            <a href="#dashboard" class="btn btn-primary btn-sm">Dashboard</a>
-            <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="navLinks">
-                <span></span>
-                <span></span>
-                <span></span>
-            </button>
-        </div>
+        <span class="portal-status-pill" id="portalServerStatus">Connecting...</span>
     </header>
 
-    <main>
-        <!-- Hero Section -->
-        <section class="hero" id="home">
-            <div class="hero-content">
-                <div class="eyebrow">
-                    <span class="pulse-dot" aria-hidden="true"></span>
-                    <span>C-Powered Virtual Queue Engine</span>
+    <main class="portal-main">
+        <div class="portal-intro">
+            <span class="eyebrow">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span>Virtual Queue Management</span>
+            </span>
+            <h1>Skip the line.<br><span class="text-gradient">Choose your portal.</span></h1>
+            <p>Sign in as a <strong>Student</strong> to manage your queue token, or as <strong>Staff</strong> to operate counters and view analytics.</p>
+        </div>
+
+        <!-- Two Role Selection Cards -->
+        <section class="role-grid" aria-label="Choose account type">
+            <button type="button" class="role-card role-student active" id="selectStudentBtn" aria-pressed="true">
+                <div class="role-icon role-icon-lime" aria-hidden="true">ST</div>
+                <div class="role-copy">
+                    <span class="role-kicker">Student Portal</span>
+                    <h2>I'm a Student</h2>
+                    <p>Create a token, track your live wait time, view your receipt code, or cancel your spot.</p>
+                </div>
+                <span class="role-select-badge">Selected</span>
+            </button>
+
+            <button type="button" class="role-card role-staff" id="selectStaffBtn" aria-pressed="false">
+                <div class="role-icon role-icon-violet" aria-hidden="true">OP</div>
+                <div class="role-copy">
+                    <span class="role-kicker">Operations Portal</span>
+                    <h2>I'm Staff</h2>
+                    <p>Call next, serve or skip tokens, manage active counters, pause queues, and view analytics.</p>
+                </div>
+                <span class="role-select-badge">Select</span>
+            </button>
+        </section>
+
+        <!-- Auth Form Panel -->
+        <section class="card portal-auth-card" aria-live="polite">
+            <!-- STUDENT AUTH PANEL -->
+            <div id="studentPanel">
+                <div class="portal-panel-head">
+                    <div>
+                        <span class="card-kicker">Student Access</span>
+                        <h3 id="studentFormTitle">Student Sign In</h3>
+                    </div>
+                    <div class="mini-tabs" role="tablist">
+                        <button type="button" class="mini-tab active" id="studentTabLogin" role="tab" aria-selected="true">Sign In</button>
+                        <button type="button" class="mini-tab" id="studentTabRegister" role="tab" aria-selected="false">Create Account</button>
+                    </div>
                 </div>
 
-                <h1>Skip the line.<br><span class="text-gradient">Not your time.</span></h1>
+                <form id="studentAuthForm" novalidate>
+                    <div class="field-group hidden" id="studentNameGroup">
+                        <label for="studentName">Full Name</label>
+                        <input type="text" id="studentName" class="input-field" placeholder="e.g. Puneeth Reddy" autocomplete="name">
+                    </div>
 
-                <p class="hero-description">
-                    Join campus queues digitally, get an instant unique token, track how many people are ahead of you, and know exactly when to walk up to the counter.
-                </p>
+                    <div class="field-group">
+                        <label for="studentEmail">Student Email</label>
+                        <input type="email" id="studentEmail" class="input-field" placeholder="student@college.edu" autocomplete="email" required>
+                    </div>
 
-                <div class="hero-actions">
-                    <button type="button" class="btn btn-primary btn-lg" id="heroJoinBtn">
-                        Join Queue Now
+                    <div class="field-group">
+                        <label for="studentPassword">Password</label>
+                        <input type="password" id="studentPassword" class="input-field" placeholder="Minimum 8 characters" autocomplete="current-password" required>
+                    </div>
+
+                    <p class="field-hint" id="studentError" role="alert"></p>
+
+                    <button type="submit" class="btn btn-primary btn-block btn-lg" id="studentSubmitBtn">
+                        Sign In to Student Dashboard
                     </button>
-                    <a href="#dashboard" class="btn btn-secondary btn-lg">
-                        Track a Token
-                    </a>
-                </div>
+                </form>
 
-                <div class="hero-highlights">
-                    <div class="highlight-item">
-                        <strong>3 min</strong>
-                        <span>Avg. service time</span>
-                    </div>
-                    <div class="highlight-divider" aria-hidden="true"></div>
-                    <div class="highlight-item">
-                        <strong>SQLite</strong>
-                        <span>Persistent storage</span>
-                    </div>
-                    <div class="highlight-divider" aria-hidden="true"></div>
-                    <div class="highlight-item">
-                        <strong>Instant</strong>
-                        <span>Token generation</span>
-                    </div>
+                <div class="dev-bypass hidden" id="studentGuestWrap">
+                    <div class="portal-divider"><span>LOCAL DEV MODE</span></div>
+                    <a href="student.html" class="btn btn-secondary btn-block">Continue as Guest Student</a>
+                    <p class="dev-note">Login enforcement is optional locally. Set <code>QUEUELESS_REQUIRE_AUTH=1</code> to require student sign-in.</p>
                 </div>
             </div>
 
-            <!-- Live / Preview Ticket Card -->
-            <div class="hero-visual">
-                <div class="ticket-shell" id="heroTicketCard">
-                    <div class="ticket-top">
-                        <span class="ticket-eyebrow" id="heroCardLabel">SAMPLE DIGITAL TICKET</span>
-                        <span class="status-badge badge-waiting" id="heroCardBadge">Ready</span>
+            <!-- STAFF AUTH PANEL -->
+            <div id="staffPanel" class="hidden">
+                <div class="portal-panel-head">
+                    <div>
+                        <span class="card-kicker">Staff &amp; Analytics Access</span>
+                        <h3>Staff Sign In</h3>
                     </div>
-
-                    <div class="ticket-code-wrap">
-                        <div class="ticket-code" id="heroCardToken">QL001</div>
-                        <p class="ticket-subtitle" id="heroCardSubtitle">Join the queue to receive your real token</p>
-                    </div>
-
-                    <div class="ticket-notch" aria-hidden="true">
-                        <span class="notch-left"></span>
-                        <span class="notch-line"></span>
-                        <span class="notch-right"></span>
-                    </div>
-
-                    <div class="ticket-metrics">
-                        <div class="metric-cell">
-                            <span class="metric-label">Position</span>
-                            <strong class="metric-value" id="heroCardPosition">#01</strong>
-                        </div>
-                        <div class="metric-cell">
-                            <span class="metric-label">People Ahead</span>
-                            <strong class="metric-value" id="heroCardAhead">00</strong>
-                        </div>
-                        <div class="metric-cell">
-                            <span class="metric-label">Est. Wait</span>
-                            <strong class="metric-value accent-lime" id="heroCardWait">0 min</strong>
-                        </div>
-                    </div>
-
-                    <div class="progress-wrap">
-                        <div class="progress-meta">
-                            <span id="heroProgressLabel">Queue Progress</span>
-                            <span id="heroProgressPercent">0%</span>
-                        </div>
-                        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="heroProgressTrack">
-                            <div class="progress-fill" id="heroProgressFill" style="width: 0%;"></div>
-                        </div>
+                    <div class="mini-tabs" role="tablist">
+                        <button type="button" class="mini-tab active" id="staffTabAccount" role="tab" aria-selected="true">Account</button>
+                        <button type="button" class="mini-tab" id="staffTabKey" role="tab" aria-selected="false">Access Key</button>
                     </div>
                 </div>
-            </div>
-        </section>
 
-        <!-- Student Dashboard Section -->
-        <section class="section dashboard-section" id="dashboard">
-            <div class="section-header">
-                <span class="section-tag">STUDENT DASHBOARD</span>
-                <h2>Manage your queue in real time</h2>
-                <p>Pick any live campus service, receive a dedicated token sequence, and watch your position update instantly over WebSockets.</p>
-            </div>
-
-            <!-- Live Campus Services Strip -->
-            <div class="services-strip" id="servicesStrip" aria-label="Live service queues"></div>
-
-            <div class="dashboard-grid">
-                <!-- Left Column: Controls -->
-                <div class="dashboard-controls">
-                    <!-- Join Queue Card -->
-                    <article class="card card-glow">
-                        <div class="card-head">
-                            <div>
-                                <span class="card-kicker">Step 1</span>
-                                <h3>Join the Queue</h3>
-                            </div>
-                            <span class="pill pill-lime">Live API</span>
-                        </div>
-
-                        <div class="field-group">
-                            <label for="serviceSelect">Select Service Queue</label>
-                            <select id="serviceSelect" class="input-field">
-                                <option value="general" selected>General Campus Queue (QL)</option>
-                                <option value="canteen">Campus Canteen (CN)</option>
-                                <option value="xerox">Xerox &amp; Printing Shop (XR)</option>
-                                <option value="admin">Admin Office (AD)</option>
-                                <option value="library">Library Desk (LB)</option>
-                            </select>
-                            <p class="field-hint" id="serviceHint">Select any campus queue to see active counters and wait estimate.</p>
-                        </div>
-
-                        <button type="button" class="btn btn-primary btn-block" id="joinQueueBtn">
-                            <span class="btn-label">Generate Queue Token</span>
-                        </button>
-                    </article>
-
-                    <!-- Check Status Card -->
-                    <article class="card">
-                        <div class="card-head">
-                            <div>
-                                <span class="card-kicker">Step 2</span>
-                                <h3>Check Token Status</h3>
-                            </div>
-                            <span class="pill pill-violet">GET /api/status</span>
-                        </div>
-
-                        <form id="statusForm" novalidate>
-                            <div class="field-group">
-                                <label for="tokenInput">Your Token ID</label>
-                                <div class="input-row">
-                                    <input
-                                        type="text"
-                                        id="tokenInput"
-                                        class="input-field mono-input"
-                                        placeholder="e.g. QL001 or CN001"
-                                        maxlength="16"
-                                        autocomplete="off"
-                                        spellcheck="false"
-                                    >
-                                    <button type="submit" class="btn btn-violet" id="checkStatusBtn">
-                                        Check
-                                    </button>
-                                </div>
-                                <p class="field-hint" id="inputErrorHint" role="alert"></p>
-                            </div>
-                        </form>
-
-                        <div class="saved-token-bar hidden" id="savedTokenBar">
-                            <span class="saved-label">Saved on this device: <strong id="savedTokenText"></strong></span>
-                            <button type="button" class="link-btn" id="clearSavedBtn">Clear</button>
-                        </div>
-
-                        <div class="my-tokens-box hidden" id="myTokensBox">
-                            <span class="saved-label">Signed in as <strong id="currentUserName"></strong> · My Tokens:</span>
-                            <div class="my-tokens-list" id="myTokensList"></div>
-                        </div>
-                    </article>
-                </div>
-
-                <!-- Right Column: Active Token Status Panel -->
-                <article class="card ticket-dashboard-card" id="activeTokenCard">
-                    <!-- Empty State -->
-                    <div class="empty-state" id="emptyState">
-                        <div class="empty-icon" aria-hidden="true">
-                            <span>QL</span>
-                        </div>
-                        <h3>No token selected yet</h3>
-                        <p>Click <strong>Generate Queue Token</strong> to enter the queue, or type an existing token like <code>QL001</code> to inspect its live status.</p>
+                <!-- Staff email + password -->
+                <form id="staffLoginForm" novalidate>
+                    <div class="field-group">
+                        <label for="staffEmail">Staff Email</label>
+                        <input type="email" id="staffEmail" class="input-field" placeholder="admin@college.edu" autocomplete="email" required>
                     </div>
 
-                    <!-- Loaded Token State -->
-                    <div class="token-panel hidden" id="tokenPanel">
-                        <div class="panel-top">
-                            <div>
-                                <span class="card-kicker">Active Ticket Details</span>
-                                <div class="panel-token-row">
-                                    <h3 class="panel-token" id="panelToken">QL001</h3>
-                                    <button type="button" class="icon-btn" id="copyTokenBtn" title="Copy token ID" aria-label="Copy token ID">
-                                        Copy
-                                    </button>
-                                </div>
-                            </div>
-                            <span class="status-badge badge-waiting" id="panelStatusBadge">Waiting</span>
-                        </div>
-
-                        <p class="panel-message" id="panelMessage">Your spot in the queue is active.</p>
-
-                        <div class="stats-grid">
-                            <div class="stat-box">
-                                <span class="stat-label">Queue Position</span>
-                                <strong class="stat-number" id="statPosition">#1</strong>
-                            </div>
-                            <div class="stat-box">
-                                <span class="stat-label">People Ahead</span>
-                                <strong class="stat-number" id="statAhead">0</strong>
-                            </div>
-                            <div class="stat-box">
-                                <span class="stat-label">Est. Wait Time</span>
-                                <strong class="stat-number accent-lime" id="statWait">0 min</strong>
-                            </div>
-                        </div>
-
-                        <div class="progress-card">
-                            <div class="progress-meta">
-                                <span id="panelProgressText">Progress toward your turn</span>
-                                <strong id="panelProgressPercent">0%</strong>
-                            </div>
-                            <div class="progress-track progress-lg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="panelProgressTrack">
-                                <div class="progress-fill" id="panelProgressFill" style="width: 0%;"></div>
-                            </div>
-                            <p class="progress-footnote" id="panelProgressNote">Calculated using 3 minutes average service time per person ahead.</p>
-                        </div>
-
-                        <div class="meta-row">
-                            <span>Last checked: <strong id="lastCheckedText">—</strong></span>
-                            <span>Service: <strong id="panelServiceName">General Queue</strong></span>
-                        </div>
-
-                        <div class="verify-ticket-row hidden" id="verifyTicketRow">
-                            <div>
-                                <span class="verify-kicker">Ticket Receipt Code</span>
-                                <strong class="verify-code" id="panelVerifyCode">--------</strong>
-                            </div>
-                            <div class="verify-row-actions">
-                                <button type="button" class="btn btn-ghost btn-sm" id="copyVerifyBtn">Copy Code</button>
-                                <button type="button" class="btn btn-ghost btn-sm" id="printTicketBtn">Print</button>
-                            </div>
-                        </div>
-
-                        <div class="panel-actions">
-                            <button type="button" class="btn btn-secondary" id="refreshStatusBtn">
-                                Refresh Status
-                            </button>
-                            <button type="button" class="btn btn-coral" id="cancelTokenBtn">
-                                Cancel Token
-                            </button>
-                        </div>
-
-                        <!-- Inline cancel confirmation (no browser confirm/alert) -->
-                        <div class="confirm-banner hidden" id="cancelConfirmBanner" role="dialog" aria-labelledby="confirmTitle">
-                            <p id="confirmTitle">Cancel <strong id="confirmTokenLabel">QL001</strong>? This cannot be undone.</p>
-                            <div class="confirm-actions">
-                                <button type="button" class="btn btn-coral btn-sm" id="confirmCancelBtn">Yes, Cancel Token</button>
-                                <button type="button" class="btn btn-ghost btn-sm" id="dismissCancelBtn">Keep My Spot</button>
-                            </div>
-                        </div>
+                    <div class="field-group">
+                        <label for="staffPassword">Password</label>
+                        <input type="password" id="staffPassword" class="input-field" placeholder="Enter staff password" autocomplete="current-password" required>
                     </div>
-                </article>
-            </div>
-        </section>
 
-        <!-- How It Works Section -->
-        <section class="section" id="how-it-works">
-            <div class="section-header">
-                <span class="section-tag">HOW IT WORKS</span>
-                <h2>Three steps from waiting to walking up</h2>
-                <p>No app downloads or physical slips required. Everything runs through our C backend and SQLite database.</p>
-            </div>
+                    <p class="field-hint" id="staffAccountError" role="alert"></p>
 
-            <div class="steps-grid">
-                <article class="step-card">
-                    <span class="step-num">01</span>
-                    <h3>Join digitally</h3>
-                    <p>Press Generate Queue Token. The server creates a unique sequential ID like <code>QL010</code> and saves it to SQLite.</p>
-                </article>
-                <article class="step-card">
-                    <span class="step-num">02</span>
-                    <h3>Track your turn</h3>
-                    <p>Check how many active tokens are ahead of you, your queue position, and your estimated wait time (3 min per person ahead).</p>
-                </article>
-                <article class="step-card">
-                    <span class="step-num">03</span>
-                    <h3>Arrive or cancel</h3>
-                    <p>Show up when you're next in line. Plans changed? Cancel your token anytime so the next person moves up immediately.</p>
-                </article>
-            </div>
-        </section>
+                    <button type="submit" class="btn btn-violet btn-block btn-lg" id="staffAccountSubmitBtn">
+                        Sign In to Staff Console
+                    </button>
+                </form>
 
-        <!-- Features Section -->
-        <section class="section section-alt" id="features">
-            <div class="section-header">
-                <span class="section-tag">CORE FEATURES</span>
-                <h2>Built for reliability and speed</h2>
-                <p>Every feature below is wired to the live QueueLess backend today.</p>
-            </div>
+                <!-- Staff X-Staff-Key -->
+                <form id="staffKeyForm" class="hidden" novalidate>
+                    <div class="field-group">
+                        <label for="staffKeyInput">Staff Access Key</label>
+                        <input type="password" id="staffKeyInput" class="input-field" placeholder="Enter QUEUELESS_STAFF_KEY" autocomplete="off">
+                    </div>
 
-            <div class="features-grid">
-                <article class="feature-card">
-                    <div class="feature-icon icon-lime" aria-hidden="true">#</div>
-                    <h3>Unique Token Sequence</h3>
-                    <p>Thread-safe token generation (<code>QL001</code>, <code>QL002</code>, ...) with strict format validation and zero duplicate collisions.</p>
-                </article>
-                <article class="feature-card">
-                    <div class="feature-icon icon-violet" aria-hidden="true">~</div>
-                    <h3>Accurate Wait Estimates</h3>
-                    <p>Counts only active waiting tokens ahead of yours — cancelled and served entries automatically shift everyone forward.</p>
-                </article>
-                <article class="feature-card">
-                    <div class="feature-icon icon-coral" aria-hidden="true">×</div>
-                    <h3>One-Click Cancellation</h3>
-                    <p>Cancel waiting tokens right from the dashboard with inline confirmation and distinct cancelled vs. served statuses.</p>
-                </article>
-                <article class="feature-card">
-                    <div class="feature-icon icon-lime" aria-hidden="true">DB</div>
-                    <h3>SQLite Persistence</h3>
-                    <p>All queue records survive server restarts cleanly, using prepared statements to prevent SQL injection.</p>
-                </article>
-            </div>
-        </section>
+                    <p class="field-hint" id="staffKeyError" role="alert"></p>
 
-        <!-- About Section -->
-        <section class="section about-section" id="about">
-            <div class="about-card">
-                <div>
-                    <span class="section-tag">ABOUT QUEUELESS</span>
-                    <h2>Giving students their break time back</h2>
-                    <p>
-                        QueueLess is a virtual queue management platform built from scratch using a lightweight
-                        <strong>C + CivetWeb + SQLite</strong> backend and a clean <strong>HTML, CSS &amp; Vanilla JavaScript</strong> frontend — no heavy frameworks required.
-                    </p>
-                    <p class="about-note">
-                        Join a campus queue, check your live position and estimated wait time, and cancel anytime if your plans change.
-                    </p>
-                </div>
+                    <button type="submit" class="btn btn-violet btn-block btn-lg" id="staffKeySubmitBtn">
+                        Unlock with Staff Key
+                    </button>
+                </form>
 
-                <div class="stack-pills" aria-label="Technology stack">
-                    <span class="tech-pill">C Language</span>
-                    <span class="tech-pill">CivetWeb HTTP</span>
-                    <span class="tech-pill">SQLite 3</span>
-                    <span class="tech-pill">REST API</span>
-                    <span class="tech-pill">HTML5 / CSS3</span>
-                    <span class="tech-pill">Vanilla JS</span>
+                <div class="dev-bypass hidden" id="staffDevWrap">
+                    <div class="portal-divider"><span>LOCAL DEV MODE</span></div>
+                    <a href="staff.html" class="btn btn-secondary btn-block">Open Local Staff Console</a>
+                    <p class="dev-note">No staff credentials configured. Set <code>QUEUELESS_ADMIN_EMAIL</code> / <code>QUEUELESS_ADMIN_PASSWORD</code> or <code>QUEUELESS_STAFF_KEY</code> to lock it down.</p>
                 </div>
             </div>
         </section>
     </main>
 
-    <!-- Footer -->
-    <footer class="footer">
-        <div class="footer-inner">
-            <div class="footer-brand">
-                <a href="#top" class="logo">
-                    <span class="logo-mark" aria-hidden="true">Q</span>
-                    <span class="logo-text">Queue<span>Less</span></span>
-                </a>
-                <p>Skip the line. Not your time.</p>
-            </div>
-
-            <div class="footer-links">
-                <a href="#home">Home</a>
-                <a href="#dashboard">Dashboard</a>
-                <a href="#how-it-works">How It Works</a>
-                <a href="#features">Features</a>
-            </div>
-        </div>
-        <div class="footer-bottom">
-            <p>&copy; 2026 QueueLess. Built with C, CivetWeb, and SQLite.</p>
-            <p class="connection-indicator" id="connectionIndicator">
-                <span class="conn-dot" aria-hidden="true"></span>
-                <span id="connectionText">Ready</span>
-            </p>
-        </div>
+    <footer class="portal-footer">
+        <p>&copy; 2026 QueueLess. Separate Student and Staff portals backed by role-based access control.</p>
     </footer>
 
-    <!-- Auth Modal (Student Sign In / Register) -->
-    <div class="modal-backdrop hidden" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
-        <div class="card modal-card">
-            <div class="card-head">
-                <div>
-                    <span class="card-kicker">QueueLess Account</span>
-                    <h3 id="authModalTitle">Sign In</h3>
-                </div>
-                <button type="button" class="icon-btn" id="authCloseBtn" aria-label="Close modal">Close</button>
-            </div>
-
-            <div class="modal-tabs">
-                <button type="button" class="modal-tab active" id="tabLoginBtn">Sign In</button>
-                <button type="button" class="modal-tab" id="tabRegisterBtn">Create Account</button>
-            </div>
-
-            <form id="authModalForm" novalidate>
-                <div class="field-group hidden" id="authNameGroup">
-                    <label for="authNameInput">Full Name</label>
-                    <input type="text" id="authNameInput" class="input-field" placeholder="e.g. Puneeth Reddy" autocomplete="name">
-                </div>
-                <div class="field-group">
-                    <label for="authEmailInput">Email</label>
-                    <input type="email" id="authEmailInput" class="input-field" placeholder="you@college.edu" autocomplete="email">
-                </div>
-                <div class="field-group">
-                    <label for="authPasswordInput">Password</label>
-                    <input type="password" id="authPasswordInput" class="input-field" placeholder="Minimum 8 characters" autocomplete="current-password">
-                </div>
-                <p class="field-hint" id="authModalError" role="alert"></p>
-                <button type="submit" class="btn btn-primary btn-block" id="authSubmitBtn">Sign In</button>
-            </form>
-        </div>
-    </div>
-
-    <!-- Toast Notification Stack -->
-    <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-
-    <script src="script.js?v=7"></script>
+    <script src="portal.js?v=8"></script>
 </body>
 </html>

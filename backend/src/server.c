@@ -1147,8 +1147,10 @@ static int servicesHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Memory allocation failed\"}");
     }
 
-    jsonBufAppendf(&json, "{\"success\":true,\"requireAuth\":%s,\"services\":[",
-                   isRequireAuthEnabled() ? "true" : "false");
+    jsonBufAppendf(&json,
+                   "{\"success\":true,\"requireAuth\":%s,\"staffAuthRequired\":%s,\"services\":[",
+                   isRequireAuthEnabled() ? "true" : "false",
+                   isStaffAuthEnabled() ? "true" : "false");
 
     for (int i = 0; i < svcCount; i++)
     {

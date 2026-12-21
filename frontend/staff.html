@@ -38,8 +38,8 @@
         <section class="auth-gate hidden" id="authGate" aria-labelledby="authTitle">
             <div class="card auth-card">
                 <span class="card-kicker">Protected Console</span>
-                <h1 id="authTitle">Enter Staff Access Key</h1>
-                <p>This server has <code>QUEUELESS_STAFF_KEY</code> enabled. Enter your staff key to manage the queue.</p>
+                <h1 id="authTitle">Staff Sign In Required</h1>
+                <p>Enter your server's <code>QUEUELESS_STAFF_KEY</code> or return to the Sign In Portal to use a staff account.</p>
 
                 <form id="authForm" novalidate>
                     <div class="field-group">
@@ -56,6 +56,7 @@
                     </div>
                     <button type="submit" class="btn btn-primary btn-block" id="unlockBtn">Unlock Dashboard</button>
                 </form>
+                <a href="index.html?role=staff" class="btn btn-ghost btn-block" style="margin-top: 10px;">Go to Staff Account Sign In</a>
             </div>
         </section>
 
@@ -248,6 +249,6 @@
 
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="staff.js?v=6"></script>
+    <script src="staff.js?v=8"></script>
 </body>
 </html>
