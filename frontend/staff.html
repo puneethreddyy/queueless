@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QueueLess Staff | Operations Dashboard</title>
+    <meta name="description" content="QueueLess staff console to manage waiting tokens, call next students, skip, serve, cancel, and pause or resume the queue.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="staff.css?v=3">
+</head>
+<body>
+    <div class="ambient-bg" aria-hidden="true">
+        <div class="glow glow-violet"></div>
+        <div class="glow glow-lime"></div>
+        <div class="grid-overlay"></div>
+    </div>
+
+    <!-- Staff Header -->
+    <header class="navbar">
+        <a href="index.html" class="logo" aria-label="Back to QueueLess home">
+            <span class="logo-mark" aria-hidden="true">Q</span>
+            <span class="logo-text">Queue<span>Less</span></span>
+            <span class="staff-chip">Staff</span>
+        </a>
+
+        <div class="nav-actions">
+            <span class="queue-state-pill state-open" id="queueStatePill">Open</span>
+            <a href="index.html" class="btn btn-secondary btn-sm">Student View</a>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="lockBtn">Lock</button>
+        </div>
+    </header>
+
+    <main class="staff-main">
+        <!-- Staff Auth Gate (only shown when QUEUELESS_STAFF_KEY is enabled and not unlocked) -->
+        <section class="auth-gate hidden" id="authGate" aria-labelledby="authTitle">
+            <div class="card auth-card">
+                <span class="card-kicker">Protected Console</span>
+                <h1 id="authTitle">Enter Staff Access Key</h1>
+                <p>This server has <code>QUEUELESS_STAFF_KEY</code> enabled. Enter your staff key to manage the queue.</p>
+
+                <form id="authForm" novalidate>
+                    <div class="field-group">
+                        <label for="staffKeyInput">Staff Key</label>
+                        <input
+                            type="password"
+                            id="staffKeyInput"
+                            class="input-field"
+                            placeholder="Enter staff key"
+                            autocomplete="current-password"
+                            required
+                        >
+                        <p class="field-hint" id="authErrorHint" role="alert"></p>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-block" id="unlockBtn">Unlock Dashboard</button>
+                </form>
+            </div>
+        </section>
+
+        <!-- Main Operations Console -->
+        <div id="staffContent">
+            <section class="staff-hero">
+                <div>
+                    <span class="section-tag">OPERATIONS CONSOLE</span>
+                    <h1>Live Queue Control</h1>
+                    <p class="staff-subtitle">Call the next waiting student, skip no-shows, mark tokens served or cancelled, and pause incoming joins anytime.</p>
+                </div>
+
+                <div class="staff-primary-actions">
+                    <button type="button" class="btn btn-primary btn-lg" id="callNextBtn">
+                        Call Next Student
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-lg" id="pauseToggleBtn">
+                        Pause Queue
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-lg" id="refreshBtn">
+                        Refresh
+                    </button>
+                </div>
+            </section>
+
+            <!-- KPI Cards -->
+            <section class="kpi-grid" aria-label="Queue summary metrics">
+                <article class="kpi-card">
+                    <span class="kpi-label">Waiting</span>
+                    <strong class="kpi-value accent-lime" id="kpiWaiting">0</strong>
+                    <span class="kpi-sub">Active in line</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Next Up</span>
+                    <strong class="kpi-value mono-text" id="kpiNext">—</strong>
+                    <span class="kpi-sub">First active token</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Skipped</span>
+                    <strong class="kpi-value accent-amber" id="kpiSkipped">0</strong>
+                    <span class="kpi-sub">Can still be served</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Completed</span>
+                    <strong class="kpi-value accent-violet" id="kpiCompleted">0</strong>
+                    <span class="kpi-sub" id="kpiCompletedBreakdown">0 served · 0 cancelled</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Est. Total Backlog</span>
+                    <strong class="kpi-value" id="kpiBacklog">0 min</strong>
+                    <span class="kpi-sub" id="kpiAvgTime">3 min per person</span>
+                </article>
+            </section>
+
+            <!-- Auth Mode / Sync Status Bar -->
+            <section class="ops-meta-bar">
+                <span>Last synced: <strong id="lastSyncedText">—</strong></span>
+                <span id="authModeLabel">Auth mode: Local dev</span>
+            </section>
+
+            <!-- Tabs & Tables -->
+            <section class="card ops-card">
+                <div class="tabs-header">
+                    <div class="tabs-row" role="tablist" aria-label="Queue views">
+                        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="active">
+                            Active Queue <span class="tab-count" id="tabCountActive">0</span>
+                        </button>
+                        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="skipped">
+                            Skipped <span class="tab-count" id="tabCountSkipped">0</span>
+                        </button>
+                        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="completed">
+                            Completed <span class="tab-count" id="tabCountCompleted">0</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Inline Confirm Strip for Cancel Action -->
+                <div class="confirm-banner hidden" id="staffCancelBanner" role="dialog" aria-labelledby="staffCancelTitle">
+                    <p id="staffCancelTitle">Cancel token <strong id="staffCancelToken">—</strong>? This removes it permanently from the queue.</p>
+                    <div class="confirm-actions">
+                        <button type="button" class="btn btn-coral btn-sm" id="staffConfirmCancelBtn">Yes, Cancel Token</button>
+                        <button type="button" class="btn btn-ghost btn-sm" id="staffDismissCancelBtn">Keep Token</button>
+                    </div>
+                </div>
+
+                <!-- Active Queue Table -->
+                <div class="tab-panel" id="panel-active" role="tabpanel">
+                    <div class="table-wrap">
+                        <table class="ops-table">
+                            <thead>
+                                <tr>
+                                    <th>Pos</th>
+                                    <th>Token</th>
+                                    <th>Ahead</th>
+                                    <th>Est. Wait</th>
+                                    <th>Status</th>
+                                    <th class="col-actions">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="activeTableBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-empty hidden" id="activeEmpty">
+                        No students are waiting right now. New joins will appear here when you refresh.
+                    </div>
+                </div>
+
+                <!-- Skipped Table -->
+                <div class="tab-panel hidden" id="panel-skipped" role="tabpanel">
+                    <div class="table-wrap">
+                        <table class="ops-table">
+                            <thead>
+                                <tr>
+                                    <th>Token</th>
+                                    <th>Status</th>
+                                    <th class="col-actions">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="skippedTableBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-empty hidden" id="skippedEmpty">
+                        No skipped tokens. Use Skip on any waiting student who isn't at the counter yet.
+                    </div>
+                </div>
+
+                <!-- Completed Table -->
+                <div class="tab-panel hidden" id="panel-completed" role="tabpanel">
+                    <div class="table-wrap">
+                        <table class="ops-table">
+                            <thead>
+                                <tr>
+                                    <th>Token</th>
+                                    <th>Outcome</th>
+                                </tr>
+                            </thead>
+                            <tbody id="completedTableBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-empty hidden" id="completedEmpty">
+                        No served or cancelled tokens yet.
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <footer class="footer">
+        <div class="footer-bottom" style="margin-top: 0; padding-top: 0; border-top: none;">
+            <p>&copy; 2026 QueueLess Staff Console. Connected to C + CivetWeb + SQLite backend.</p>
+            <p class="connection-indicator" id="staffConnIndicator">
+                <span class="conn-dot" aria-hidden="true"></span>
+                <span id="staffConnText">Ready</span>
+            </p>
+        </div>
+    </footer>
+
+    <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+    <script src="staff.js?v=3"></script>
+</body>
+</html>

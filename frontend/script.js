@@ -184,7 +184,7 @@ function setBusy(busy, activeLabel) {
     elements.heroJoinBtn.disabled = busy;
     elements.checkStatusBtn.disabled = busy;
     elements.refreshStatusBtn.disabled = busy;
-    elements.cancelTokenBtn.disabled = busy || !currentTokenData || currentTokenData.status !== "waiting";
+    elements.cancelTokenBtn.disabled = busy || !currentTokenData || (currentTokenData.status !== "waiting" && currentTokenData.status !== "skipped");
     elements.confirmCancelBtn.disabled = busy;
 
     const joinLabel = elements.joinQueueBtn.querySelector(".btn-label");
@@ -226,6 +226,14 @@ function computeProgress(status, peopleAhead, initialAhead) {
         };
     }
 
+    if (status === "skipped") {
+        return {
+            percent: 45,
+            label: "Skipped by staff",
+            note: "Please check at the counter — staff can still mark your token as served."
+        };
+    }
+
     if (peopleAhead === 0) {
         return {
             percent: 95,
@@ -253,13 +261,16 @@ function computeProgress(status, peopleAhead, initialAhead) {
 }
 
 function applyBadge(el, status) {
-    el.classList.remove("badge-waiting", "badge-served", "badge-cancelled");
+    el.classList.remove("badge-waiting", "badge-served", "badge-cancelled", "badge-skipped");
     if (status === "waiting") {
         el.classList.add("badge-waiting");
         el.textContent = "Waiting";
     } else if (status === "served") {
         el.classList.add("badge-served");
         el.textContent = "Served";
+    } else if (status === "skipped") {
+        el.classList.add("badge-skipped");
+        el.textContent = "Skipped";
     } else {
         el.classList.add("badge-cancelled");
         el.textContent = "Cancelled";
@@ -268,9 +279,10 @@ function applyBadge(el, status) {
 
 function applyProgressBar(fillEl, trackEl, percent, status) {
     fillEl.style.width = percent + "%";
-    fillEl.classList.remove("is-served", "is-cancelled");
+    fillEl.classList.remove("is-served", "is-cancelled", "is-skipped");
     if (status === "served") fillEl.classList.add("is-served");
     if (status === "cancelled") fillEl.classList.add("is-cancelled");
+    if (status === "skipped") fillEl.classList.add("is-skipped");
     trackEl.setAttribute("aria-valuenow", String(percent));
 }
 
@@ -299,6 +311,8 @@ function renderTokenData(data, initialAhead) {
             : `There ${data.peopleAhead === 1 ? "is 1 person" : `are ${data.peopleAhead} people`} waiting ahead of you.`;
     } else if (data.status === "served") {
         elements.panelMessage.textContent = "Your token has already been called and marked as served.";
+    } else if (data.status === "skipped") {
+        elements.panelMessage.textContent = "Your token was skipped by staff. Visit the counter to be served or cancel your spot.";
     } else {
         elements.panelMessage.textContent = "This token has been cancelled. You can join again anytime.";
     }
@@ -311,7 +325,7 @@ function renderTokenData(data, initialAhead) {
     elements.panelProgressNote.textContent = progress.note;
     applyProgressBar(elements.panelProgressFill, elements.panelProgressTrack, progress.percent, data.status);
     elements.lastCheckedText.textContent = formatTimeNow();
-    elements.cancelTokenBtn.disabled = !isWaiting;
+    elements.cancelTokenBtn.disabled = !(isWaiting || data.status === "skipped");
 
     // Mirror active token into Hero ticket card
     elements.heroCardLabel.textContent = "YOUR LIVE TOKEN";
@@ -319,7 +333,7 @@ function renderTokenData(data, initialAhead) {
     applyBadge(elements.heroCardBadge, data.status);
     elements.heroCardSubtitle.textContent = data.status === "waiting"
         ? (data.peopleAhead === 0 ? "You are next at the counter" : "Tracking your active spot")
-        : (data.status === "served" ? "Completed — thank you!" : "Cancelled ticket");
+        : (data.status === "served" ? "Completed — thank you!" : (data.status === "skipped" ? "Skipped — check at counter" : "Cancelled ticket"));
     elements.heroCardPosition.textContent = positionText;
     elements.heroCardAhead.textContent = isWaiting ? String(data.peopleAhead).padStart(2, "0") : "00";
     elements.heroCardWait.textContent = waitText;
@@ -362,7 +376,11 @@ async function joinQueue(scrollToDashboard = false) {
         setConnectionState("online");
 
         if (!response.ok || !data.success) {
-            showToast("Could not join queue", data.error || "Please try again.", "error");
+            if (response.status === 503 && data.paused) {
+                showToast("Queue is paused", "Staff temporarily paused new joins. Please try again shortly.", "info");
+            } else {
+                showToast("Could not join queue", data.error || "Please try again.", "error");
+            }
             return;
         }
 
@@ -435,7 +453,9 @@ async function checkQueue(explicitToken, options = {}) {
         renderTokenData(data, initialAhead);
 
         if (!silent) {
-            const toastType = data.status === "waiting" ? "success" : (data.status === "served" ? "info" : "error");
+            const toastType = data.status === "waiting"
+                ? "success"
+                : (data.status === "cancelled" ? "error" : "info");
             const desc = data.status === "waiting"
                 ? `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · ${data.estimatedWait} min wait`
                 : `Status: ${data.status.charAt(0).toUpperCase() + data.status.slice(1)}`;
@@ -543,7 +563,7 @@ function bindEvents() {
 
     // Cancel inline confirmation
     elements.cancelTokenBtn.addEventListener("click", () => {
-        if (currentTokenData && currentTokenData.status === "waiting") {
+        if (currentTokenData && (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
             elements.cancelConfirmBanner.classList.remove("hidden");
         }
     });

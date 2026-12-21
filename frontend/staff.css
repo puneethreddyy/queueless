@@ -1,0 +1,340 @@
+/* ==========================================================
+   QueueLess — Staff Operations Dashboard Styles
+   Extends style.css design tokens
+   ========================================================== */
+
+:root {
+    --amber: #f5b942;
+    --amber-soft: rgba(245, 185, 66, 0.14);
+}
+
+.staff-chip {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: var(--violet-light);
+    background: var(--violet-soft);
+    border: 1px solid rgba(167, 139, 250, 0.35);
+}
+
+.queue-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 6px 13px;
+    border-radius: 999px;
+}
+
+.queue-state-pill::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+
+.state-open {
+    color: var(--lime);
+    background: var(--lime-soft);
+    border: 1px solid rgba(183, 255, 74, 0.35);
+}
+
+.state-open::before {
+    background: var(--lime);
+}
+
+.state-paused {
+    color: var(--amber);
+    background: var(--amber-soft);
+    border: 1px solid rgba(245, 185, 66, 0.4);
+}
+
+.state-paused::before {
+    background: var(--amber);
+}
+
+.staff-main {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 38px 5% 68px;
+    min-height: calc(100vh - 160px);
+}
+
+/* Auth Gate */
+.auth-gate {
+    display: flex;
+    justify-content: center;
+    padding: 40px 0;
+}
+
+.auth-card {
+    max-width: 440px;
+    width: 100%;
+    border-color: rgba(139, 92, 246, 0.35);
+}
+
+.auth-card h1 {
+    font-size: 1.75rem;
+    margin: 4px 0 10px;
+}
+
+.auth-card p {
+    color: var(--text-secondary);
+    font-size: 0.92rem;
+    margin-bottom: 20px;
+}
+
+/* Hero / Toolbar */
+.staff-hero {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    margin-bottom: 28px;
+}
+
+.staff-hero h1 {
+    font-size: clamp(2rem, 4.5vw, 2.9rem);
+    margin-bottom: 8px;
+}
+
+.staff-subtitle {
+    color: var(--text-secondary);
+    max-width: 620px;
+    font-size: 0.98rem;
+}
+
+.staff-primary-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+/* KPI Grid */
+.kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+    margin-bottom: 18px;
+}
+
+.kpi-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 20px;
+    box-shadow: var(--shadow-card);
+}
+
+.kpi-label {
+    display: block;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+
+.kpi-value {
+    display: block;
+    font-family: var(--font-display);
+    font-size: clamp(1.5rem, 3.2vw, 2.1rem);
+    font-weight: 700;
+    line-height: 1.1;
+    margin-bottom: 6px;
+}
+
+.kpi-sub {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.mono-text {
+    font-family: var(--font-mono);
+}
+
+.accent-amber {
+    color: var(--amber);
+}
+
+.accent-violet {
+    color: var(--violet-light);
+}
+
+.ops-meta-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin-bottom: 18px;
+}
+
+.ops-meta-bar strong {
+    color: var(--text-secondary);
+}
+
+/* Operations Card & Tabs */
+.ops-card {
+    padding: 20px;
+}
+
+.tabs-header {
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+}
+
+.tabs-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    padding: 9px 16px;
+    border-radius: var(--radius-sm);
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.tab-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+}
+
+.tab-btn.active {
+    background: var(--lime-soft);
+    border-color: rgba(183, 255, 74, 0.4);
+    color: var(--lime);
+}
+
+.tab-count {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-primary);
+}
+
+.tab-btn.active .tab-count {
+    background: rgba(183, 255, 74, 0.22);
+    color: var(--lime);
+}
+
+/* Tables */
+.table-wrap {
+    overflow-x: auto;
+}
+
+.ops-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 520px;
+}
+
+.ops-table th {
+    text-align: left;
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--text-muted);
+    font-weight: 700;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.ops-table td {
+    padding: 14px;
+    font-size: 0.92rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    vertical-align: middle;
+}
+
+.ops-table tbody tr:hover {
+    background: rgba(255, 255, 255, 0.025);
+}
+
+.ops-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.token-cell {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 1rem;
+    color: var(--text-primary);
+}
+
+.pos-cell {
+    font-family: var(--font-display);
+    font-weight: 700;
+    color: var(--violet-light);
+}
+
+.col-actions {
+    text-align: right;
+}
+
+.row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.badge-skipped {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border: 1px solid rgba(245, 185, 66, 0.4);
+}
+
+.table-empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-secondary);
+    font-size: 0.94rem;
+}
+
+.btn-amber {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border-color: rgba(245, 185, 66, 0.4);
+}
+
+.btn-amber:hover:not(:disabled) {
+    background: var(--amber);
+    color: #1c1303;
+}
+
+/* Responsive */
+@media (min-width: 780px) {
+    .kpi-grid {
+        grid-template-columns: repeat(5, 1fr);
+    }
+
+    .staff-hero {
+        flex-direction: row;
+        align-items: flex-end;
+        justify-content: space-between;
+    }
+
+    .ops-card {
+        padding: 26px;
+    }
+}

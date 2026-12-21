@@ -610,6 +610,12 @@ h1, h2, h3 {
     border: 1px solid rgba(255, 107, 107, 0.35);
 }
 
+.badge-skipped {
+    background: rgba(245, 185, 66, 0.14);
+    color: #f5b942;
+    border: 1px solid rgba(245, 185, 66, 0.4);
+}
+
 /* Progress Bars */
 .progress-meta {
     display: flex;
@@ -645,6 +651,10 @@ h1, h2, h3 {
 
 .progress-fill.is-served {
     background: var(--violet-light);
+}
+
+.progress-fill.is-skipped {
+    background: #f5b942;
 }
 
 /* Generic Sections */
