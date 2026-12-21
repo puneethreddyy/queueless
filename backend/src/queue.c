@@ -2,34 +2,52 @@
 #include <stdio.h>
 #include "queue.h"
 #include "token.h"
+#include "database.h"
 
 Student students[MAX_STUDENTS];
-
 int totalStudents = 0;
 int nextNumber = 1;
 
-void joinQueue()
+int initializeQueue(void)
+{
+    if (!initDatabase())
+        return 0;
+
+    if (!loadStudentsFromDatabase(students, MAX_STUDENTS,
+                                  &totalStudents, &nextNumber))
+        return 0;
+
+    printf("Loaded %d previous queue records.\n", totalStudents);
+    return 1;
+}
+
+void joinQueue(void)
 {
     if (totalStudents >= MAX_STUDENTS)
     {
-        printf("\nQueue is full!\n");
+        printf("Queue storage is full!\n");
         return;
     }
 
-    students[totalStudents].number = nextNumber;
+    Student newStudent;
+    newStudent.number = nextNumber++;
+    newStudent.active = 1;
 
-    generateToken(nextNumber, students[totalStudents].token);
+    generateToken(newStudent.number, newStudent.token);
 
-    students[totalStudents].active = 1;
+    if (!saveStudentToDatabase(newStudent))
+    {
+        printf("Could not save token to database!\n");
+        nextNumber--;
+        return;
+    }
 
-    printf("\nYour token is: %s\n",
-           students[totalStudents].token);
+    students[totalStudents++] = newStudent;
 
-    nextNumber++;
-    totalStudents++;
+    printf("\nYour token is: %s\n", newStudent.token);
 }
 
-void displayQueue()
+void displayQueue(void)
 {
     printf("\n===== CURRENT QUEUE =====\n");
 
@@ -39,42 +57,41 @@ void displayQueue()
     {
         if (students[i].active == 1)
         {
-            printf("%s - Position: %d\n",
-                   students[i].token, position);
-
+            printf("Position %d: %s\n", position, students[i].token);
             position++;
         }
     }
 
     if (position == 1)
-    {
-        printf("No students waiting!\n");
-    }
+        printf("Queue is empty!\n");
 }
 
-void callNext()
+void callNext(void)
 {
     for (int i = 0; i < totalStudents; i++)
     {
         if (students[i].active == 1)
         {
-            printf("\nNow serving: %s\n",
-                   students[i].token);
+            if (!updateStudentInDatabase(students[i].number, 0))
+            {
+                printf("Database update failed!\n");
+                return;
+            }
 
             students[i].active = 0;
+            printf("\nNow serving: %s\n", students[i].token);
             return;
         }
     }
 
-    printf("\nNo students waiting!\n");
+    printf("\nNo students in queue!\n");
 }
 
-void cancelToken()
+void cancelToken(void)
 {
     int tokenNumber;
-    int found = 0;
 
-    printf("\nEnter token number to cancel (example: 2): ");
+    printf("\nEnter token number to cancel (example: 3): ");
 
     if (scanf("%d", &tokenNumber) != 1)
     {
@@ -86,37 +103,33 @@ void cancelToken()
     {
         if (students[i].number == tokenNumber)
         {
-            found = 1;
-
-            if (students[i].active == 1)
+            if (students[i].active == 0)
             {
-                students[i].active = 0;
-
-                printf("\nToken %s cancelled successfully!\n",
-                       students[i].token);
-            }
-            else
-            {
-                printf("\nThis token is already served or cancelled.\n");
+                printf("Token already served or cancelled!\n");
+                return;
             }
 
-            break;
+            if (!updateStudentInDatabase(tokenNumber, 0))
+            {
+                printf("Database update failed!\n");
+                return;
+            }
+
+            students[i].active = 0;
+            printf("Token QL%03d cancelled successfully!\n", tokenNumber);
+            return;
         }
     }
 
-    if (found == 0)
-    {
-        printf("\nToken not found!\n");
-    }
+    printf("Token not found!\n");
 }
 
-void estimateWaitingTime()
+void estimateWaitingTime(void)
 {
     int tokenNumber;
-    int found = 0;
     int peopleAhead = 0;
 
-    printf("\nEnter your token number (example: 3): ");
+    printf("\nEnter token number (example: 3): ");
 
     if (scanf("%d", &tokenNumber) != 1)
     {
@@ -128,23 +141,17 @@ void estimateWaitingTime()
     {
         if (students[i].number == tokenNumber)
         {
-            found = 1;
-
             if (students[i].active == 0)
             {
-                printf("\nThis token is already served or cancelled.\n");
+                printf("Token already served or cancelled!\n");
                 return;
             }
 
             for (int j = 0; j < i; j++)
             {
                 if (students[j].active == 1)
-                {
                     peopleAhead++;
-                }
             }
-
-            int waitingTime = peopleAhead * AVG_SERVICE_TIME;
 
             printf("\n===== WAITING TIME ESTIMATE =====\n");
             printf("Your Token: %s\n", students[i].token);
@@ -152,14 +159,10 @@ void estimateWaitingTime()
             printf("Average Service Time: %d minutes\n",
                    AVG_SERVICE_TIME);
             printf("Estimated Waiting Time: %d minutes\n",
-                   waitingTime);
-
+                   peopleAhead * AVG_SERVICE_TIME);
             return;
         }
     }
 
-    if (found == 0)
-    {
-        printf("\nToken not found!\n");
-    }
+    printf("Token not found!\n");
 }

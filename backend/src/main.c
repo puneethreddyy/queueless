@@ -1,18 +1,21 @@
-
+\
 #include <stdio.h>
+#include <stdlib.h>
 #include "queue.h"
 
-int main()
+int main(void)
 {
+    if (!initializeQueue())
+    {
+        printf("Could not initialize QueueLess database!\n");
+        return 1;
+    }
+
     int choice;
 
     while (1)
     {
-        printf("\n");
-        printf("================================\n");
-        printf("       QUEUELESS SYSTEM\n");
-        printf("================================\n");
-
+        printf("\n===== QUEUELESS SYSTEM =====\n");
         printf("1. Join Queue\n");
         printf("2. Display Queue\n");
         printf("3. Call Next Student\n");
@@ -20,18 +23,13 @@ int main()
         printf("5. Estimate Waiting Time\n");
         printf("6. Exit\n");
 
-        printf("--------------------------------\n");
-        printf("Enter your choice: ");
+        printf("\nEnter your choice: ");
 
         if (scanf("%d", &choice) != 1)
         {
-            printf("\nInvalid input! Enter a number.\n");
-
+            printf("Invalid input!\n");
             int ch;
-            while ((ch = getchar()) != '\n' && ch != EOF)
-            {
-            }
-
+            while ((ch = getchar()) != '\n' && ch != EOF);
             continue;
         }
 
@@ -58,13 +56,11 @@ int main()
                 break;
 
             case 6:
-                printf("\nThank you for using QueueLess!\n");
+                printf("Thank you for using QueueLess!\n");
                 return 0;
 
             default:
-                printf("\nInvalid choice! Try again.\n");
+                printf("Invalid choice!\n");
         }
     }
-
-    return 0;
 }

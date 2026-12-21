@@ -12,10 +12,12 @@ typedef struct
     int active;
 } Student;
 
-void joinQueue();
-void displayQueue();
-void callNext();
-void cancelToken();
-void estimateWaitingTime();
+void joinQueue(void);
+void displayQueue(void);
+void callNext(void);
+void cancelToken(void);
+void estimateWaitingTime(void);
+
+int initializeQueue(void);
 
 #endif
