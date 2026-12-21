@@ -1,11 +1,24 @@
 
-function joinQueue() {
-    alert("Welcome to QueueLess!");
+async function joinQueue() {
+    try {
+        const response = await fetch("/api/join", {
+            method: "POST"
+        });
 
-    const name = prompt("Enter your name:");
+        const data = await response.json();
 
-    if (name && name.trim() !== "") {
-        alert("Hello " + name + "! Your queue registration will be available soon.");
+        if (data.success) {
+            alert(
+                "Congratulations!\n\n" +
+                "Your QueueLess Token: " + data.token +
+                "\nToken Number: " + data.number
+            );
+        } else {
+            alert("Could not generate token: " + data.error);
+        }
+    } catch (error) {
+        alert("Unable to connect to QueueLess server!");
+        console.error(error);
     }
 }
 
@@ -13,7 +26,6 @@ function checkQueue() {
     const token = prompt("Enter your token number (example: QL001):");
 
     if (token && token.trim() !== "") {
-        alert("You entered token: " + token.toUpperCase() +
-              "\nLive queue tracking will be connected soon!");
+        alert("Queue status checking will be connected next!");
     }
 }

@@ -8,6 +8,7 @@ Student students[MAX_STUDENTS];
 int totalStudents = 0;
 int nextNumber = 1;
 
+/* Initialize queue and load saved records */
 int initializeQueue(void)
 {
     if (!initDatabase())
@@ -21,32 +22,73 @@ int initializeQueue(void)
     return 1;
 }
 
-void joinQueue(void)
+/* Generate a new token and save it */
+int createQueueToken(Student *created)
 {
     if (totalStudents >= MAX_STUDENTS)
-    {
-        printf("Queue storage is full!\n");
-        return;
-    }
+        return 0;
 
     Student newStudent;
-    newStudent.number = nextNumber++;
+
+    newStudent.number = nextNumber;
     newStudent.active = 1;
 
     generateToken(newStudent.number, newStudent.token);
 
     if (!saveStudentToDatabase(newStudent))
-    {
-        printf("Could not save token to database!\n");
-        nextNumber--;
-        return;
-    }
+        return 0;
+
+    nextNumber++;
 
     students[totalStudents++] = newStudent;
+
+    *created = newStudent;
+
+    return 1;
+}
+
+/* Get token status and people ahead */
+int getQueueStatus(int tokenNumber, Student *result, int *peopleAhead)
+{
+    *peopleAhead = 0;
+
+    for (int i = 0; i < totalStudents; i++)
+    {
+        if (students[i].number == tokenNumber)
+        {
+            *result = students[i];
+
+            if (students[i].active == 0)
+                return 2;
+
+            for (int j = 0; j < i; j++)
+            {
+                if (students[j].active == 1)
+                    (*peopleAhead)++;
+            }
+
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/* Join queue using console */
+void joinQueue(void)
+{
+    Student newStudent;
+
+    if (!createQueueToken(&newStudent))
+    {
+        printf("Could not create token. Queue may be full or database unavailable!\n");
+        return;
+    }
 
     printf("\nYour token is: %s\n", newStudent.token);
 }
 
+/* Display active queue */
 void displayQueue(void)
 {
     printf("\n===== CURRENT QUEUE =====\n");
@@ -66,6 +108,7 @@ void displayQueue(void)
         printf("Queue is empty!\n");
 }
 
+/* Call next student */
 void callNext(void)
 {
     for (int i = 0; i < totalStudents; i++)
@@ -79,6 +122,7 @@ void callNext(void)
             }
 
             students[i].active = 0;
+
             printf("\nNow serving: %s\n", students[i].token);
             return;
         }
@@ -87,6 +131,7 @@ void callNext(void)
     printf("\nNo students in queue!\n");
 }
 
+/* Cancel token */
 void cancelToken(void)
 {
     int tokenNumber;
@@ -116,6 +161,7 @@ void cancelToken(void)
             }
 
             students[i].active = 0;
+
             printf("Token QL%03d cancelled successfully!\n", tokenNumber);
             return;
         }
@@ -124,10 +170,10 @@ void cancelToken(void)
     printf("Token not found!\n");
 }
 
+/* Estimate waiting time */
 void estimateWaitingTime(void)
 {
     int tokenNumber;
-    int peopleAhead = 0;
 
     printf("\nEnter token number (example: 3): ");
 
@@ -137,32 +183,27 @@ void estimateWaitingTime(void)
         return;
     }
 
-    for (int i = 0; i < totalStudents; i++)
+    int peopleAhead = 0;
+    Student result;
+
+    int status = getQueueStatus(tokenNumber, &result, &peopleAhead);
+
+    if (status == 0)
     {
-        if (students[i].number == tokenNumber)
-        {
-            if (students[i].active == 0)
-            {
-                printf("Token already served or cancelled!\n");
-                return;
-            }
-
-            for (int j = 0; j < i; j++)
-            {
-                if (students[j].active == 1)
-                    peopleAhead++;
-            }
-
-            printf("\n===== WAITING TIME ESTIMATE =====\n");
-            printf("Your Token: %s\n", students[i].token);
-            printf("People Ahead: %d\n", peopleAhead);
-            printf("Average Service Time: %d minutes\n",
-                   AVG_SERVICE_TIME);
-            printf("Estimated Waiting Time: %d minutes\n",
-                   peopleAhead * AVG_SERVICE_TIME);
-            return;
-        }
+        printf("Token not found!\n");
+        return;
     }
 
-    printf("Token not found!\n");
+    if (status == 2)
+    {
+        printf("Token already served or cancelled!\n");
+        return;
+    }
+
+    printf("\n===== WAITING TIME ESTIMATE =====\n");
+    printf("Your Token: %s\n", result.token);
+    printf("People Ahead: %d\n", peopleAhead);
+    printf("Average Service Time: %d minutes\n", AVG_SERVICE_TIME);
+    printf("Estimated Waiting Time: %d minutes\n",
+           peopleAhead * AVG_SERVICE_TIME);
 }
