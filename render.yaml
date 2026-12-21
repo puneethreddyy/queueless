@@ -28,3 +28,5 @@ services:
         sync: false
       - key: QUEUELESS_ADMIN_PASSWORD
         sync: false
+      - key: QUEUELESS_ALLOWED_ORIGIN
+        sync: false
