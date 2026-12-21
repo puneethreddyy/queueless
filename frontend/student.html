@@ -33,8 +33,6 @@
         </nav>
 
         <div class="nav-actions">
-            <button type="button" class="btn btn-secondary btn-sm" id="authOpenBtn">Sign In</button>
-            <button type="button" class="btn btn-ghost btn-sm hidden" id="authLogoutBtn">Sign Out</button>
             <a href="#dashboard" class="btn btn-primary btn-sm">Dashboard</a>
             <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="navLinks">
                 <span></span>
@@ -208,11 +206,6 @@
                         <div class="saved-token-bar hidden" id="savedTokenBar">
                             <span class="saved-label">Saved on this device: <strong id="savedTokenText"></strong></span>
                             <button type="button" class="link-btn" id="clearSavedBtn">Clear</button>
-                        </div>
-
-                        <div class="my-tokens-box hidden" id="myTokensBox">
-                            <span class="saved-label">Signed in as <strong id="currentUserName"></strong> · My Tokens:</span>
-                            <div class="my-tokens-list" id="myTokensList"></div>
                         </div>
                     </article>
                 </div>
@@ -422,44 +415,9 @@
         </div>
     </footer>
 
-    <!-- Auth Modal (Student Sign In / Register) -->
-    <div class="modal-backdrop hidden" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
-        <div class="card modal-card">
-            <div class="card-head">
-                <div>
-                    <span class="card-kicker">QueueLess Account</span>
-                    <h3 id="authModalTitle">Sign In</h3>
-                </div>
-                <button type="button" class="icon-btn" id="authCloseBtn" aria-label="Close modal">Close</button>
-            </div>
-
-            <div class="modal-tabs">
-                <button type="button" class="modal-tab active" id="tabLoginBtn">Sign In</button>
-                <button type="button" class="modal-tab" id="tabRegisterBtn">Create Account</button>
-            </div>
-
-            <form id="authModalForm" novalidate>
-                <div class="field-group hidden" id="authNameGroup">
-                    <label for="authNameInput">Full Name</label>
-                    <input type="text" id="authNameInput" class="input-field" placeholder="e.g. Puneeth Reddy" autocomplete="name">
-                </div>
-                <div class="field-group">
-                    <label for="authEmailInput">Email</label>
-                    <input type="email" id="authEmailInput" class="input-field" placeholder="you@college.edu" autocomplete="email">
-                </div>
-                <div class="field-group">
-                    <label for="authPasswordInput">Password</label>
-                    <input type="password" id="authPasswordInput" class="input-field" placeholder="Minimum 8 characters" autocomplete="current-password">
-                </div>
-                <p class="field-hint" id="authModalError" role="alert"></p>
-                <button type="submit" class="btn btn-primary btn-block" id="authSubmitBtn">Sign In</button>
-            </form>
-        </div>
-    </div>
-
     <!-- Toast Notification Stack -->
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="script.js?v=8"></script>
+    <script src="script.js?v=9"></script>
 </body>
 </html>

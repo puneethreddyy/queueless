@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>QueueLess | Sign In Portal</title>
-    <meta name="description" content="Choose Student or Staff sign-in to access QueueLess virtual queue management.">
+    <title>QueueLess | Choose Your Portal</title>
+    <meta name="description" content="Continue as a guest student to grab a queue token, or sign in with the single staff admin account to manage queues.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=8">
-    <link rel="stylesheet" href="portal.css?v=8">
+    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="portal.css?v=9">
 </head>
 <body>
     <div class="ambient-bg" aria-hidden="true">
@@ -33,17 +33,17 @@
                 <span>Virtual Queue Management</span>
             </span>
             <h1>Skip the line.<br><span class="text-gradient">Choose your portal.</span></h1>
-            <p>Sign in as a <strong>Student</strong> to manage your queue token, or as <strong>Staff</strong> to operate counters and view analytics.</p>
+            <p>Students jump right in as a <strong>guest</strong> with no login needed. Only the authorized <strong>Staff Admin</strong> signs in to manage queues and analytics.</p>
         </div>
 
         <!-- Two Role Selection Cards -->
-        <section class="role-grid" aria-label="Choose account type">
+        <section class="role-grid" aria-label="Choose portal">
             <button type="button" class="role-card role-student active" id="selectStudentBtn" aria-pressed="true">
                 <div class="role-icon role-icon-lime" aria-hidden="true">ST</div>
                 <div class="role-copy">
-                    <span class="role-kicker">Student Portal</span>
+                    <span class="role-kicker">Instant Guest Access</span>
                     <h2>I'm a Student</h2>
-                    <p>Create a token, track your live wait time, view your receipt code, or cancel your spot.</p>
+                    <p>No email or password needed. Grab a queue token, track your wait time, and cancel anytime.</p>
                 </div>
                 <span class="role-select-badge">Selected</span>
             </button>
@@ -51,77 +51,58 @@
             <button type="button" class="role-card role-staff" id="selectStaffBtn" aria-pressed="false">
                 <div class="role-icon role-icon-violet" aria-hidden="true">OP</div>
                 <div class="role-copy">
-                    <span class="role-kicker">Operations Portal</span>
+                    <span class="role-kicker">Admin Protected</span>
                     <h2>I'm Staff</h2>
-                    <p>Call next, serve or skip tokens, manage active counters, pause queues, and view analytics.</p>
+                    <p>Single staff admin login to manage Canteen, Xerox, Admin, Library queues and view analytics.</p>
                 </div>
                 <span class="role-select-badge">Select</span>
             </button>
         </section>
 
-        <!-- Auth Form Panel -->
+        <!-- Action / Sign-In Card -->
         <section class="card portal-auth-card" aria-live="polite">
-            <!-- STUDENT AUTH PANEL -->
+            <!-- STUDENT GUEST PANEL (zero credentials) -->
             <div id="studentPanel">
                 <div class="portal-panel-head">
                     <div>
-                        <span class="card-kicker">Student Access</span>
-                        <h3 id="studentFormTitle">Student Sign In</h3>
+                        <span class="card-kicker">Guest Entry</span>
+                        <h3>Continue as Student</h3>
                     </div>
-                    <div class="mini-tabs" role="tablist">
-                        <button type="button" class="mini-tab active" id="studentTabLogin" role="tab" aria-selected="true">Sign In</button>
-                        <button type="button" class="mini-tab" id="studentTabRegister" role="tab" aria-selected="false">Create Account</button>
-                    </div>
+                    <span class="pill pill-lime">No Login Required</span>
                 </div>
 
-                <form id="studentAuthForm" novalidate>
-                    <div class="field-group hidden" id="studentNameGroup">
-                        <label for="studentName">Full Name</label>
-                        <input type="text" id="studentName" class="input-field" placeholder="e.g. Puneeth Reddy" autocomplete="name">
-                    </div>
+                <p class="guest-description">
+                    Skip signup completely. Select a campus service queue, receive your instant digital token, watch your position update live, and show your token at the counter.
+                </p>
 
-                    <div class="field-group">
-                        <label for="studentEmail">Student Email</label>
-                        <input type="email" id="studentEmail" class="input-field" placeholder="student@college.edu" autocomplete="email" required>
-                    </div>
+                <ul class="guest-checklist">
+                    <li>Create a token in one tap (<code>CN</code>, <code>XR</code>, <code>AD</code>, <code>LB</code>, <code>QL</code>)</li>
+                    <li>Track live people ahead &amp; estimated waiting time</li>
+                    <li>Copy or print your receipt code, or cancel anytime</li>
+                </ul>
 
-                    <div class="field-group">
-                        <label for="studentPassword">Password</label>
-                        <input type="password" id="studentPassword" class="input-field" placeholder="Minimum 8 characters" autocomplete="current-password" required>
-                    </div>
-
-                    <p class="field-hint" id="studentError" role="alert"></p>
-
-                    <button type="submit" class="btn btn-primary btn-block btn-lg" id="studentSubmitBtn">
-                        Sign In to Student Dashboard
-                    </button>
-                </form>
-
-                <div class="dev-bypass hidden" id="studentGuestWrap">
-                    <div class="portal-divider"><span>LOCAL DEV MODE</span></div>
-                    <a href="student.html" class="btn btn-secondary btn-block">Continue as Guest Student</a>
-                    <p class="dev-note">Login enforcement is optional locally. Set <code>QUEUELESS_REQUIRE_AUTH=1</code> to require student sign-in.</p>
-                </div>
+                <a href="student.html" class="btn btn-primary btn-block btn-lg" id="continueGuestBtn">
+                    Continue as Student (Guest)
+                </a>
             </div>
 
-            <!-- STAFF AUTH PANEL -->
+            <!-- STAFF ADMIN SIGN-IN PANEL -->
             <div id="staffPanel" class="hidden">
                 <div class="portal-panel-head">
                     <div>
-                        <span class="card-kicker">Staff &amp; Analytics Access</span>
+                        <span class="card-kicker">Single Admin Account</span>
                         <h3>Staff Sign In</h3>
                     </div>
-                    <div class="mini-tabs" role="tablist">
+                    <div class="mini-tabs hidden" id="staffModeTabs" role="tablist">
                         <button type="button" class="mini-tab active" id="staffTabAccount" role="tab" aria-selected="true">Account</button>
                         <button type="button" class="mini-tab" id="staffTabKey" role="tab" aria-selected="false">Access Key</button>
                     </div>
                 </div>
 
-                <!-- Staff email + password -->
                 <form id="staffLoginForm" novalidate>
                     <div class="field-group">
-                        <label for="staffEmail">Staff Email</label>
-                        <input type="email" id="staffEmail" class="input-field" placeholder="admin@college.edu" autocomplete="email" required>
+                        <label for="staffEmail">Staff Admin Email</label>
+                        <input type="email" id="staffEmail" class="input-field" placeholder="Enter staff email" autocomplete="email" required>
                     </div>
 
                     <div class="field-group">
@@ -136,15 +117,13 @@
                     </button>
                 </form>
 
-                <!-- Staff X-Staff-Key -->
+                <!-- Optional Access Key form (only shown if server enables QUEUELESS_STAFF_KEY) -->
                 <form id="staffKeyForm" class="hidden" novalidate>
                     <div class="field-group">
                         <label for="staffKeyInput">Staff Access Key</label>
                         <input type="password" id="staffKeyInput" class="input-field" placeholder="Enter QUEUELESS_STAFF_KEY" autocomplete="off">
                     </div>
-
                     <p class="field-hint" id="staffKeyError" role="alert"></p>
-
                     <button type="submit" class="btn btn-violet btn-block btn-lg" id="staffKeySubmitBtn">
                         Unlock with Staff Key
                     </button>
@@ -153,16 +132,16 @@
                 <div class="dev-bypass hidden" id="staffDevWrap">
                     <div class="portal-divider"><span>LOCAL DEV MODE</span></div>
                     <a href="staff.html" class="btn btn-secondary btn-block">Open Local Staff Console</a>
-                    <p class="dev-note">No staff credentials configured. Set <code>QUEUELESS_ADMIN_EMAIL</code> / <code>QUEUELESS_ADMIN_PASSWORD</code> or <code>QUEUELESS_STAFF_KEY</code> to lock it down.</p>
+                    <p class="dev-note">No staff account seeded yet. Set <code>QUEUELESS_ADMIN_EMAIL</code> and <code>QUEUELESS_ADMIN_PASSWORD</code> to lock this console.</p>
                 </div>
             </div>
         </section>
     </main>
 
     <footer class="portal-footer">
-        <p>&copy; 2026 QueueLess. Separate Student and Staff portals backed by role-based access control.</p>
+        <p>&copy; 2026 QueueLess. Instant guest queues for students. Protected single-admin control for staff.</p>
     </footer>
 
-    <script src="portal.js?v=8"></script>
+    <script src="portal.js?v=9"></script>
 </body>
 </html>

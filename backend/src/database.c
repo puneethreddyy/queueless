@@ -901,6 +901,30 @@ int deleteExpiredSessionsInDatabase(long long nowTs)
     return ok;
 }
 
+int countStaffUsersInDatabase(void)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql = "SELECT COUNT(*) FROM users WHERE role = 'staff';";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        count = sqlite3_column_int(stmt, 0);
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return count;
+}
+
 /* ---------- Audit logs ---------- */
 int appendAuditLog(const char *actor, const char *action,
                    const char *serviceCode, const char *token,

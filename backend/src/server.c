@@ -344,7 +344,10 @@ static int isStaffAdminEnvConfigured(void)
 
 static int isStaffAuthEnabled(void)
 {
-    return isStaffKeyConfigured() || isRequireAuthEnabled() || isStaffAdminEnvConfigured();
+    return isStaffKeyConfigured() ||
+           isRequireAuthEnabled() ||
+           isStaffAdminEnvConfigured() ||
+           countStaffUsersInDatabase() > 0;
 }
 
 static int extractRawSessionToken(struct mg_connection *conn,
@@ -534,26 +537,6 @@ static int extractJsonIntField(const char *body, const char *fieldName,
         key += (size_t)nLen;
     }
     return 0;
-}
-
-static int isValidEmail(const char *email)
-{
-    if (email == NULL) return 0;
-    size_t len = strlen(email);
-    if (len < 5 || len > 120) return 0;
-
-    const char *at = strchr(email, '@');
-    if (at == NULL || at == email) return 0;
-    if (strchr(at + 1, '@') != NULL) return 0;
-
-    const char *dot = strchr(at + 1, '.');
-    if (dot == NULL || dot == at + 1 || dot[1] == '\0') return 0;
-
-    for (size_t i = 0; i < len; i++)
-    {
-        if (isspace((unsigned char)email[i])) return 0;
-    }
-    return 1;
 }
 
 static void toLowerAscii(char *str)
@@ -808,7 +791,7 @@ static long long getLocalMidnightUnix(void)
 
 /* ---------- Auth APIs ---------- */
 
-/* POST /api/auth/register — Create a student account (role is always 'student') */
+/* POST /api/auth/register — Disabled: students use guest access, single staff account only */
 static int registerHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -820,98 +803,9 @@ static int registerHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"POST method required\"}");
     }
 
-    char body[MAX_BODY_LEN + 1];
-    int len = readRequestBody(conn, body, MAX_BODY_LEN);
-    if (len <= 0)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"JSON body with name, email, and password is required\"}");
-    }
-
-    char name[80] = {0};
-    char email[128] = {0};
-    char password[140] = {0};
-
-    if (extractJsonStringField(body, "name", name, sizeof(name)) != 1 ||
-        strlen(name) < 2)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Name must be at least 2 characters\"}");
-    }
-
-    if (extractJsonStringField(body, "email", email, sizeof(email)) != 1)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Valid email is required\"}");
-    }
-    toLowerAscii(email);
-    if (!isValidEmail(email))
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Invalid email format\"}");
-    }
-
-    if (extractJsonStringField(body, "password", password, sizeof(password)) != 1 ||
-        strlen(password) < 8 || strlen(password) > 128)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Password must be 8 to 128 characters\"}");
-    }
-
-    char passwordHash[192];
-    int hashed = ql_hash_password(password, passwordHash, sizeof(passwordHash));
-    memset(password, 0, sizeof(password));
-    if (!hashed)
-    {
-        return sendJson(conn, 500, "Internal Server Error",
-                        "{\"success\":false,\"error\":\"Could not hash password\"}");
-    }
-
-    long long now = (long long)time(NULL);
-    int userId = 0;
-    int dbRc = createUserInDatabase(name, email, passwordHash, "student", now, &userId);
-    memset(passwordHash, 0, sizeof(passwordHash));
-
-    if (dbRc == -1)
-    {
-        return sendJson(conn, 409, "Conflict",
-                        "{\"success\":false,\"error\":\"An account with this email already exists\"}");
-    }
-    if (dbRc != 1)
-    {
-        return sendJson(conn, 500, "Internal Server Error",
-                        "{\"success\":false,\"error\":\"Could not create account\"}");
-    }
-
-    char rawSession[QL_SESSION_TOKEN_BYTES * 2 + 1];
-    char sessionHash[QL_SHA256_DIGEST_SIZE * 2 + 1];
-    if (!ql_generate_session_token(rawSession, sizeof(rawSession),
-                                   sessionHash, sizeof(sessionHash)) ||
-        !createSessionInDatabase(sessionHash, userId, now, now + SESSION_TTL_SECONDS))
-    {
-        return sendJson(conn, 500, "Internal Server Error",
-                        "{\"success\":false,\"error\":\"Account created, please log in\"}");
-    }
-
-    appendAuditLog(email, "register", "", "", "Created student account");
-
-    char escName[180], escEmail[260];
-    jsonEscapeString(name, escName, sizeof(escName));
-    jsonEscapeString(email, escEmail, sizeof(escEmail));
-
-    char cookieHeader[200];
-    snprintf(cookieHeader, sizeof(cookieHeader),
-             "ql_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d",
-             rawSession, SESSION_TTL_SECONDS);
-
-    char response[768];
-    snprintf(response, sizeof(response),
-             "{\"success\":true,\"sessionToken\":\"%s\","
-             "\"user\":{\"id\":%d,\"name\":\"%s\",\"email\":\"%s\",\"role\":\"student\"}}",
-             rawSession, userId, escName, escEmail);
-
-    memset(rawSession, 0, sizeof(rawSession));
-    return sendJsonWithCookie(conn, 201, "Created", response, cookieHeader);
+    appendAuditLog("blocked", "auth_failed", "", "", "Blocked self-registration attempt");
+    return sendJson(conn, 403, "Forbidden",
+                    "{\"success\":false,\"error\":\"Account registration is disabled. Students continue as guest without login; only the single staff admin account can sign in.\"}");
 }
 
 /* POST /api/auth/login — Authenticate user with PBKDF2-HMAC-SHA256 */
@@ -957,6 +851,13 @@ static int loginHandler(struct mg_connection *conn, void *cbdata)
         appendAuditLog(email, "auth_failed", "", "", "Invalid login credentials");
         return sendJson(conn, 401, "Unauthorized",
                         "{\"success\":false,\"error\":\"Invalid email or password\"}");
+    }
+
+    if (strcmp(user.role, "staff") != 0)
+    {
+        appendAuditLog(email, "auth_failed", "", "", "Non-staff login rejected");
+        return sendJson(conn, 403, "Forbidden",
+                        "{\"success\":false,\"error\":\"Only the staff admin account can sign in. Students continue as guest.\"}");
     }
 
     long long now = (long long)time(NULL);
@@ -1148,9 +1049,10 @@ static int servicesHandler(struct mg_connection *conn, void *cbdata)
     }
 
     jsonBufAppendf(&json,
-                   "{\"success\":true,\"requireAuth\":%s,\"staffAuthRequired\":%s,\"services\":[",
+                   "{\"success\":true,\"requireAuth\":%s,\"staffAuthRequired\":%s,\"staffKeyEnabled\":%s,\"services\":[",
                    isRequireAuthEnabled() ? "true" : "false",
-                   isStaffAuthEnabled() ? "true" : "false");
+                   isStaffAuthEnabled() ? "true" : "false",
+                   isStaffKeyConfigured() ? "true" : "false");
 
     for (int i = 0; i < svcCount; i++)
     {
@@ -2105,6 +2007,13 @@ static void seedAdminFromEnv(void)
     if (email == NULL || email[0] == '\0' || password == NULL || password[0] == '\0')
         return;
 
+    /* Enforce strictly ONE staff account across the entire platform */
+    if (countStaffUsersInDatabase() > 0)
+    {
+        printf("Single staff account already exists; skipping seed.\n");
+        return;
+    }
+
     char lowerEmail[128];
     snprintf(lowerEmail, sizeof(lowerEmail), "%s", email);
     toLowerAscii(lowerEmail);
@@ -2118,10 +2027,10 @@ static void seedAdminFromEnv(void)
         return;
 
     int newId = 0;
-    if (createUserInDatabase("Staff Admin", lowerEmail, hash, "staff",
+    if (createUserInDatabase("Canteen Admin", lowerEmail, hash, "staff",
                              (long long)time(NULL), &newId) == 1)
     {
-        printf("Seeded staff account from environment: %s\n", lowerEmail);
+        printf("Seeded single staff account: %s\n", lowerEmail);
     }
     memset(hash, 0, sizeof(hash));
 }

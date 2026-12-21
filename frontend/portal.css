@@ -242,6 +242,39 @@
     text-align: center;
 }
 
+.guest-description {
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    margin-bottom: 16px;
+}
+
+.guest-checklist {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 22px;
+    padding: 14px 16px;
+    border-radius: var(--radius-sm);
+    background: rgba(183, 255, 74, 0.05);
+    border: 1px solid rgba(183, 255, 74, 0.2);
+    font-size: 0.88rem;
+    color: var(--text-primary);
+}
+
+.guest-checklist li {
+    position: relative;
+    padding-left: 20px;
+}
+
+.guest-checklist li::before {
+    content: "✓";
+    position: absolute;
+    left: 0;
+    color: var(--lime);
+    font-weight: 700;
+}
+
 .portal-footer {
     text-align: center;
     padding: 24px 5% 32px;

@@ -51,6 +51,7 @@ int findUserBySessionHashInDatabase(const char *tokenHashHex,
                                     long long nowTs, UserRecord *outUser);
 int deleteSessionInDatabase(const char *tokenHashHex);
 int deleteExpiredSessionsInDatabase(long long nowTs);
+int countStaffUsersInDatabase(void);
 
 /* Audit logs */
 int appendAuditLog(const char *actor, const char *action,

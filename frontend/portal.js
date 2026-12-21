@@ -1,5 +1,5 @@
 /* ==========================================================
-   QueueLess — Unified Dual-Role Authentication Portal Logic
+   QueueLess — Guest Student + Single Staff Admin Portal Logic
    ========================================================== */
 
 const STAFF_KEY_STORAGE = "queueless_staff_key_v1";
@@ -12,20 +12,9 @@ const el = {
     studentPanel: document.getElementById("studentPanel"),
     staffPanel: document.getElementById("staffPanel"),
 
-    /* Student */
-    studentTabLogin: document.getElementById("studentTabLogin"),
-    studentTabRegister: document.getElementById("studentTabRegister"),
-    studentFormTitle: document.getElementById("studentFormTitle"),
-    studentAuthForm: document.getElementById("studentAuthForm"),
-    studentNameGroup: document.getElementById("studentNameGroup"),
-    studentName: document.getElementById("studentName"),
-    studentEmail: document.getElementById("studentEmail"),
-    studentPassword: document.getElementById("studentPassword"),
-    studentError: document.getElementById("studentError"),
-    studentSubmitBtn: document.getElementById("studentSubmitBtn"),
-    studentGuestWrap: document.getElementById("studentGuestWrap"),
+    continueGuestBtn: document.getElementById("continueGuestBtn"),
 
-    /* Staff */
+    staffModeTabs: document.getElementById("staffModeTabs"),
     staffTabAccount: document.getElementById("staffTabAccount"),
     staffTabKey: document.getElementById("staffTabKey"),
     staffLoginForm: document.getElementById("staffLoginForm"),
@@ -39,8 +28,6 @@ const el = {
     staffKeySubmitBtn: document.getElementById("staffKeySubmitBtn"),
     staffDevWrap: document.getElementById("staffDevWrap")
 };
-
-let studentMode = "login";
 
 function setError(node, message) {
     node.textContent = message || "";
@@ -59,22 +46,8 @@ function selectRole(role) {
 
     el.studentPanel.classList.toggle("hidden", !isStudent);
     el.staffPanel.classList.toggle("hidden", isStudent);
-    setError(el.studentError, "");
     setError(el.staffAccountError, "");
     setError(el.staffKeyError, "");
-}
-
-function setStudentMode(mode) {
-    studentMode = mode;
-    const isReg = mode === "register";
-    el.studentTabLogin.classList.toggle("active", !isReg);
-    el.studentTabRegister.classList.toggle("active", isReg);
-    el.studentTabLogin.setAttribute("aria-selected", String(!isReg));
-    el.studentTabRegister.setAttribute("aria-selected", String(isReg));
-    el.studentNameGroup.classList.toggle("hidden", !isReg);
-    el.studentFormTitle.textContent = isReg ? "Create Student Account" : "Student Sign In";
-    el.studentSubmitBtn.textContent = isReg ? "Create Account & Continue" : "Sign In to Student Dashboard";
-    setError(el.studentError, "");
 }
 
 function setStaffMode(mode) {
@@ -89,7 +62,6 @@ function setStaffMode(mode) {
     setError(el.staffKeyError, "");
 }
 
-/* ---------- Check server auth mode + existing session ---------- */
 async function bootstrapPortal() {
     try {
         const svcResp = await fetch("/api/services");
@@ -97,8 +69,8 @@ async function bootstrapPortal() {
         if (svcResp.ok && svcData.success) {
             el.serverStatus.textContent = "Server Online";
             el.serverStatus.classList.add("online");
-            el.studentGuestWrap.classList.toggle("hidden", Boolean(svcData.requireAuth));
             el.staffDevWrap.classList.toggle("hidden", Boolean(svcData.staffAuthRequired));
+            el.staffModeTabs.classList.toggle("hidden", !svcData.staffKeyEnabled);
         }
     } catch {
         el.serverStatus.textContent = "Server Offline";
@@ -106,95 +78,42 @@ async function bootstrapPortal() {
         return;
     }
 
-    // If user already has an active session cookie, route straight to their portal
+    // If the single staff admin is already signed in, go straight to Staff Console
     try {
         const meResp = await fetch("/api/auth/me");
         if (meResp.ok) {
             const meData = await meResp.json();
-            if (meData.success && meData.user) {
-                if (meData.user.role === "staff") {
-                    window.location.replace("staff.html");
-                } else {
-                    window.location.replace("student.html");
-                }
+            if (meData.success && meData.user && meData.user.role === "staff") {
+                window.location.replace("staff.html");
             }
         }
     } catch {
-        // Stay on login page
+        // Stay on portal
     }
 }
 
-/* ---------- Student Auth ---------- */
-el.studentAuthForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    setError(el.studentError, "");
-
-    const isReg = studentMode === "register";
-    const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
-    const payload = isReg
-        ? {
-            name: el.studentName.value.trim(),
-            email: el.studentEmail.value.trim(),
-            password: el.studentPassword.value
-        }
-        : {
-            email: el.studentEmail.value.trim(),
-            password: el.studentPassword.value
-        };
-
-    el.studentSubmitBtn.disabled = true;
-    try {
-        const resp = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        });
-        const data = await resp.json();
-
-        if (!resp.ok || !data.success) {
-            setError(el.studentError, data.error || "Sign-in failed.");
-            return;
-        }
-
-        if (data.user.role !== "student") {
-            await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-            setError(el.studentError, "This is a Staff account. Please switch to 'I'm Staff' above.");
-            return;
-        }
-
-        window.location.href = "student.html";
-    } catch {
-        setError(el.studentError, "Unable to connect to QueueLess server.");
-    } finally {
-        el.studentSubmitBtn.disabled = false;
-    }
-});
-
-/* ---------- Staff Account Login ---------- */
 el.staffLoginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     setError(el.staffAccountError, "");
+
+    const email = el.staffEmail.value.trim();
+    const password = el.staffPassword.value;
+    if (!email || !password) {
+        setError(el.staffAccountError, "Please enter both staff email and password.");
+        return;
+    }
 
     el.staffAccountSubmitBtn.disabled = true;
     try {
         const resp = await fetch("/api/auth/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                email: el.staffEmail.value.trim(),
-                password: el.staffPassword.value
-            })
+            body: JSON.stringify({ email, password })
         });
         const data = await resp.json();
 
-        if (!resp.ok || !data.success) {
-            setError(el.staffAccountError, data.error || "Invalid staff credentials.");
-            return;
-        }
-
-        if (data.user.role !== "staff") {
-            await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-            setError(el.staffAccountError, "Access denied: this is a Student account, not Staff.");
+        if (!resp.ok || !data.success || data.user.role !== "staff") {
+            setError(el.staffAccountError, data.error || "Invalid staff email or password.");
             return;
         }
 
@@ -206,7 +125,6 @@ el.staffLoginForm.addEventListener("submit", async (e) => {
     }
 });
 
-/* ---------- Staff Key Unlock ---------- */
 el.staffKeyForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     setError(el.staffKeyError, "");
@@ -231,9 +149,7 @@ el.staffKeyForm.addEventListener("submit", async (e) => {
 
         try {
             sessionStorage.setItem(STAFF_KEY_STORAGE, key);
-        } catch {
-            // Ignore storage restriction
-        }
+        } catch {}
         window.location.href = "staff.html";
     } catch {
         setError(el.staffKeyError, "Unable to connect to QueueLess server.");
@@ -242,15 +158,11 @@ el.staffKeyForm.addEventListener("submit", async (e) => {
     }
 });
 
-/* ---------- Event Listeners ---------- */
 el.selectStudentBtn.addEventListener("click", () => selectRole("student"));
 el.selectStaffBtn.addEventListener("click", () => selectRole("staff"));
-el.studentTabLogin.addEventListener("click", () => setStudentMode("login"));
-el.studentTabRegister.addEventListener("click", () => setStudentMode("register"));
 el.staffTabAccount.addEventListener("click", () => setStaffMode("account"));
 el.staffTabKey.addEventListener("click", () => setStaffMode("key"));
 
-/* Allow deep-linking via /?role=staff */
 if (new URLSearchParams(window.location.search).get("role") === "staff") {
     selectRole("staff");
 }

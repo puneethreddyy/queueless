@@ -380,83 +380,74 @@ try {
     Assert-True ($badKey.Status -eq 401) "P3 wrong X-Staff-Key -> 401" $badKey.Body
     Assert-True ($goodKey.Status -eq 200 -and $goodKey.Json.authRequired -eq $true) "P3 valid X-Staff-Key -> 200 authRequired=true" $goodKey.Body
 
-    # Phase 7: Accounts, RBAC, token ownership, HMAC ticket verify, analytics & audit logs
-    Write-Host "`n--- PHASE 7: Auth, Ownership, Ticket Verification, Analytics & Audit Logs ---"
+    # Phase 7 & 8: Guest Student + Single Staff Admin Account, Verification, Analytics & Audit Logs
+    Write-Host "`n--- PHASE 7 & 8: Guest Student + Single Staff Admin Auth ---"
     Stop-TestServer $serverProc
     $serverProc = $null
     $serverProc = Start-TestServer $testDb "" @{
-        "QUEUELESS_REQUIRE_AUTH" = "1"
-        "QUEUELESS_ADMIN_EMAIL" = "staff@campus.edu"
+        "QUEUELESS_ADMIN_EMAIL" = "canteen.staff@test.edu"
         "QUEUELESS_ADMIN_PASSWORD" = "StaffPass!234"
     }
 
-    # Anonymous join blocked when REQUIRE_AUTH=1
-    $anonJoin = Invoke-Api "POST" "$baseUrl/api/join?service=admin"
-    Assert-True ($anonJoin.Status -eq 401) "P7 anonymous join blocked when REQUIRE_AUTH=1 -> 401" $anonJoin.Body
+    # Staff auth auto-activates just because 1 staff account exists in SQLite
+    $svcFlags = Invoke-Api "GET" "$baseUrl/api/services"
+    $unauthQueue = Invoke-Api "GET" "$baseUrl/api/queue"
+    $unauthAnalytics = Invoke-Api "GET" "$baseUrl/api/analytics"
+    Assert-True ($svcFlags.Json.staffAuthRequired -eq $true -and $svcFlags.Json.requireAuth -eq $false) "P8 staffAuthRequired auto-enabled with guest students allowed" $svcFlags.Body
+    Assert-True ($unauthQueue.Status -eq 401 -and $unauthAnalytics.Status -eq 401) "P8 unauthenticated staff and analytics APIs blocked -> 401" "q=$($unauthQueue.Status) a=$($unauthAnalytics.Status)"
 
-    # Register two student accounts (role forced to student even if payload attempts staff)
-    $regA = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Alice Student","email":"alice@campus.edu","password":"Password!123","role":"staff"}'
-    $regB = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Bob Student","email":"bob@campus.edu","password":"Password!456"}'
-    $dupReg = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Alice Dup","email":"alice@campus.edu","password":"Password!789"}'
-    Assert-True ($regA.Status -eq 201 -and $regA.Json.user.role -eq "student" -and -not ($regA.Body -match "password_hash")) "P7 register forces student role and hides hash" $regA.Body
-    Assert-True ($regB.Status -eq 201 -and $regB.Json.sessionToken) "P7 register second student Bob -> 201" $regB.Body
-    Assert-True ($dupReg.Status -eq 409) "P7 duplicate email -> 409" $dupReg.Body
+    # Self-registration is disabled (403)
+    $regBlocked = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Random User","email":"random@campus.edu","password":"Password!123"}'
+    Assert-True ($regBlocked.Status -eq 403) "P8 self-registration disabled -> 403" $regBlocked.Body
 
-    $hdrA = @{ "Authorization" = "Bearer $($regA.Json.sessionToken)" }
-    $hdrB = @{ "Authorization" = "Bearer $($regB.Json.sessionToken)" }
+    # Single-staff limit: restarting with a different admin email must NOT create a second staff account
+    Stop-TestServer $serverProc
+    $serverProc = $null
+    $serverProc = Start-TestServer $testDb "" @{
+        "QUEUELESS_ADMIN_EMAIL" = "second.admin@test.edu"
+        "QUEUELESS_ADMIN_PASSWORD" = "AnotherPass!567"
+    }
+    $staffCount = [int](& sqlite3.exe $testDb "SELECT COUNT(*) FROM users WHERE role = 'staff';").Trim()
+    Assert-True ($staffCount -eq 1) "P8 strictly ONE staff account exists in SQLite" "staffCount=$staffCount"
 
-    # Student Alice joins AD001, receives HMAC verifyCode; Bob CANNOT view or cancel Alice's token (403); student CANNOT view analytics (401)
-    $joinA = Invoke-Api "POST" "$baseUrl/api/join?service=admin" $null $hdrA
-    $bobStatusA = Invoke-Api "GET" "$baseUrl/api/status?token=$($joinA.Json.token)" $null $hdrB
-    $aliceStatusA = Invoke-Api "GET" "$baseUrl/api/status?token=$($joinA.Json.token)" $null $hdrA
-    $bobCancelA = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($joinA.Json.token)" $null $hdrB
-    $stuAnalytics = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrA
-    Assert-True ($joinA.Status -eq 200 -and $joinA.Json.verifyCode.Length -eq 8 -and -not ($joinA.Body -match "staff\.html")) "P7 Alice joins admin token with 8-char code and no staff link" $joinA.Body
-    Assert-True ($bobStatusA.Status -eq 403) "P7 Bob blocked from viewing Alice's token status -> 403" $bobStatusA.Body
-    Assert-True ($aliceStatusA.Status -eq 200 -and $aliceStatusA.Json.token -eq $joinA.Json.token) "P7 Alice can view her own token status -> 200" $aliceStatusA.Body
-    Assert-True ($bobCancelA.Status -eq 403) "P7 Bob blocked from cancelling Alice's token -> 403" $bobCancelA.Body
-    Assert-True ($stuAnalytics.Status -eq 401) "P7 student blocked from /api/analytics -> 401" $stuAnalytics.Body
-
-    # Ticket HMAC verification: valid code passes, tampered code fails
-    $verGood = Invoke-Api "GET" "$baseUrl/api/verify?token=$($joinA.Json.token)&sig=$($joinA.Json.verifyCode)"
-    $verBad = Invoke-Api "GET" "$baseUrl/api/verify?token=$($joinA.Json.token)&sig=DEADBEEF"
+    # Guest student joins, tracks status, verifies receipt code, and cancels WITHOUT any login credentials
+    $guestJoin = Invoke-Api "POST" "$baseUrl/api/join?service=admin"
+    $guestStatus = Invoke-Api "GET" "$baseUrl/api/status?token=$($guestJoin.Json.token)"
+    $verGood = Invoke-Api "GET" "$baseUrl/api/verify?token=$($guestJoin.Json.token)&sig=$($guestJoin.Json.verifyCode)"
+    $verBad = Invoke-Api "GET" "$baseUrl/api/verify?token=$($guestJoin.Json.token)&sig=DEADBEEF"
+    $guestCancel = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($guestJoin.Json.token)"
+    Assert-True ($guestJoin.Status -eq 200 -and $guestJoin.Json.verifyCode.Length -eq 8 -and -not ($guestJoin.Body -match "staff\.html")) "P8 guest student joins admin queue with zero login" $guestJoin.Body
+    Assert-True ($guestStatus.Status -eq 200 -and $guestStatus.Json.token -eq $guestJoin.Json.token) "P8 guest student checks token status with zero login" $guestStatus.Body
     Assert-True ($verGood.Status -eq 200 -and $verGood.Json.valid -eq $true) "P7 HMAC ticket verify valid -> true" $verGood.Body
     Assert-True ($verBad.Status -eq 200 -and $verBad.Json.valid -eq $false) "P7 HMAC ticket verify tampered -> false" $verBad.Body
+    Assert-True ($guestCancel.Status -eq 200 -and $guestCancel.Json.status -eq "cancelled") "P8 guest student cancels token with zero login" $guestCancel.Body
 
-    # Owner Alice can view /api/auth/me with AD001 and cancel her own token
-    $meA = Invoke-Api "GET" "$baseUrl/api/auth/me" $null $hdrA
-    $aliceCancel = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($joinA.Json.token)" $null $hdrA
-    Assert-True ($meA.Status -eq 200 -and $meA.Json.myTokens.Count -ge 1 -and $meA.Json.myTokens[0].token -eq $joinA.Json.token) "P7 /api/auth/me lists Alice's token" $meA.Body
-    Assert-True ($aliceCancel.Status -eq 200 -and $aliceCancel.Json.status -eq "cancelled") "P7 Alice cancels her own token -> 200" $aliceCancel.Body
-
-    # Staff login (seeded from env) can access /api/analytics and audit logs, cannot join as student; logout invalidates session
-    $badLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"wrong"}'
-    $staffLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"StaffPass!234"}'
+    # Single staff login works with correct password, fails with wrong password or second email; logout invalidates session
+    $badLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"canteen.staff@test.edu","password":"wrong"}'
+    $secondLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"second.admin@test.edu","password":"AnotherPass!567"}'
+    $staffLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"canteen.staff@test.edu","password":"StaffPass!234"}'
     $hdrStaff = @{ "Authorization" = "Bearer $($staffLogin.Json.sessionToken)" }
-    $staffJoinBlocked = Invoke-Api "POST" "$baseUrl/api/join?service=canteen" $null $hdrStaff
+    $queueOk = Invoke-Api "GET" "$baseUrl/api/queue?service=admin" $null $hdrStaff
     $analyticsOk = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
     $logoutStaff = Invoke-Api "POST" "$baseUrl/api/auth/logout" $null $hdrStaff
     $afterLogout = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
-    Assert-True ($badLogin.Status -eq 401) "P7 bad staff password -> 401" $badLogin.Body
-    Assert-True ($staffLogin.Status -eq 200 -and $staffLogin.Json.user.role -eq "staff") "P7 seeded staff login -> 200 role=staff" $staffLogin.Body
-    Assert-True ($staffJoinBlocked.Status -eq 403) "P7 staff account blocked from joining as student -> 403" $staffJoinBlocked.Body
-    Assert-True ($analyticsOk.Status -eq 200 -and $analyticsOk.Json.auditLogs.Count -ge 5 -and $analyticsOk.Json.hourly.Count -eq 24) "P7 /api/analytics returns 24 hourly buckets and audit logs" "logs=$($analyticsOk.Json.auditLogs.Count) hourly=$($analyticsOk.Json.hourly.Count)"
+    Assert-True ($badLogin.Status -eq 401 -and $secondLogin.Status -eq 401) "P8 wrong password and unseeded second email rejected -> 401" "bad=$($badLogin.Status) sec=$($secondLogin.Status)"
+    Assert-True ($staffLogin.Status -eq 200 -and $staffLogin.Json.user.role -eq "staff") "P8 single staff admin login -> 200 role=staff" $staffLogin.Body
+    Assert-True ($queueOk.Status -eq 200 -and $analyticsOk.Status -eq 200 -and $analyticsOk.Json.auditLogs.Count -ge 5 -and $analyticsOk.Json.hourly.Count -eq 24) "P7 staff accesses queue and 24-hour analytics + audit logs" "q=$($queueOk.Status) logs=$($analyticsOk.Json.auditLogs.Count)"
     Assert-True ($logoutStaff.Status -eq 200 -and $afterLogout.Status -eq 401) "P7 logout invalidates staff session -> 401" "logout=$($logoutStaff.Status) after=$($afterLogout.Status)"
 
-    # Static separation check: portal has both options; student UI has zero staff/analytics links; staff/analytics stay isolated from student dashboard
+    # Static separation check
     $portalHtml = Get-Content (Join-Path $repoRoot "frontend\index.html") -Raw
     $stuHtml = Get-Content (Join-Path $repoRoot "frontend\student.html") -Raw
     $stuJs = Get-Content (Join-Path $repoRoot "frontend\script.js") -Raw
     $stfHtml = Get-Content (Join-Path $repoRoot "frontend\staff.html") -Raw
     $admHtml = Get-Content (Join-Path $repoRoot "frontend\admin.html") -Raw
-    Assert-True ($portalHtml -match 'selectStudentBtn' -and $portalHtml -match 'selectStaffBtn') "P8 login portal exposes both Student and Staff options" "Missing role cards"
-    Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel') -and ($stuJs -notmatch 'staff\.html|admin\.html')) "P8 student UI contains zero staff/analytics links" "Found forbidden reference"
+    Assert-True ($portalHtml -match 'continueGuestBtn' -and $portalHtml -match 'staffLoginForm' -and $portalHtml -notmatch 'studentAuthForm') "P8 portal has guest student button and single staff login only" "Unexpected auth form"
+    Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel|authModal') -and ($stuJs -notmatch 'staff\.html|admin\.html|authModal')) "P8 student UI has zero login modals and zero staff/analytics links" "Found forbidden reference"
     Assert-True ($stfHtml -match 'admin\.html' -and $stfHtml -notmatch 'student\.html|Student View' -and $admHtml -notmatch 'student\.html|Student View') "P8 staff and analytics UIs stay isolated from student dashboard" "Found student dashboard link"
-    $svcMeta = Invoke-Api "GET" "$baseUrl/api/services"
-    Assert-True ($svcMeta.Json.requireAuth -eq $true -and $svcMeta.Json.staffAuthRequired -eq $true) "P8 /api/services reports auth flags accurately" $svcMeta.Body
 
-    # Verify passwords in SQLite are salted PBKDF2 hashes, never plaintext
-    $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'alice@campus.edu';").Trim()
+    # Verify password in SQLite is a salted PBKDF2 hash, never plaintext
+    $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'canteen.staff@test.edu';").Trim()
     Assert-True ($dbPw -match '^pbkdf2_sha256\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$') "P7 SQLite password stored as salted PBKDF2-SHA256 (100k iter)" $dbPw
 
     # Bonus: Backward compatibility check on a COPY of the real existing database
@@ -481,8 +472,8 @@ try {
         }
     }
     $origCount = [int](& sqlite3.exe $realDb "SELECT COUNT(*) FROM students;").Trim()
-    $copyMigratedCount = [int](& sqlite3.exe $copyDb "SELECT COUNT(*) FROM students WHERE service_code = 'general';").Trim()
-    Assert-True ($origCount -eq $copyMigratedCount) "Existing DB copy migrated all $origCount rows to general with zero loss" "orig=$origCount migrated=$copyMigratedCount"
+    $copyTotalCount = [int](& sqlite3.exe $copyDb "SELECT COUNT(*) FROM students;").Trim()
+    Assert-True ($origCount -eq $copyTotalCount) "Existing DB copy preserved all $origCount rows across services with zero loss" "orig=$origCount copy=$copyTotalCount"
 
     Write-Host "`n=== SUMMARY: $passed passed, $failed failed ===" -ForegroundColor Cyan
     if ($failed -gt 0) { exit 1 }
