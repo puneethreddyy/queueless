@@ -91,7 +91,7 @@ tar -xzf /tmp/civetweb.tar.gz -C /tmp
 gcc -O2 -DNDEBUG -DUSE_WEBSOCKET -DUSE_IPV6 -DUSE_STACK_SIZE=102400 -DNO_SSL -DNO_CGI -DNO_CACHING \
   -pthread -I/tmp/civetweb-1.16/include -c /tmp/civetweb-1.16/src/civetweb.c -o /tmp/civetweb.o
 gcc -std=c11 -O2 -Wall -Wextra -Werror -DQUEUELESS_USE_PG \
-  -Ibackend/include -I/tmp/civetweb-1.16/include \
+  -Ibackend/include -I/usr/include/postgresql -I/tmp/civetweb-1.16/include \
   backend/src/server.c backend/src/queue.c backend/src/token.c \
   backend/src/database_pg.c backend/src/pg_util.c backend/src/crypto.c backend/src/canteen_pg.c \
   /tmp/civetweb.o -lpq -lm -lpthread -ldl -o queueless_server

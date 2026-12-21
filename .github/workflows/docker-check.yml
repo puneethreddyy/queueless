@@ -1,5 +1,5 @@
 # QueueLess — Linux Docker Build & Temporary PostgreSQL Smoke Test
-# Runs ONLY on the temporary ci/docker-check branch (or manual dispatch).
+# Runs on pushes to main and ci/docker-check (or manual dispatch).
 # Uses an isolated ephemeral postgres:17-alpine service container — NEVER Supabase.
 # Does NOT deploy or activate any paid services.
 
@@ -8,6 +8,7 @@ name: Docker Build & PG Smoke Test
 on:
   push:
     branches:
+      - main
       - ci/docker-check
   workflow_dispatch:
 
