@@ -1,8 +1,10 @@
-
 #include <stdio.h>
 #include "token.h"
 
-void generateToken(int number, char token[])
+void generateToken(int number, char token[], size_t tokenSize)
 {
-    sprintf(token, "QL%03d", number);
+    if (token == NULL || tokenSize == 0)
+        return;
+
+    snprintf(token, tokenSize, "QL%03d", number);
 }

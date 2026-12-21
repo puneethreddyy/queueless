@@ -1,7 +1,8 @@
-
 #ifndef TOKEN_H
 #define TOKEN_H
 
-void generateToken(int number, char token[]);
+#include <stddef.h>
+
+void generateToken(int number, char token[], size_t tokenSize);
 
 #endif

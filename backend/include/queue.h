@@ -1,18 +1,31 @@
-
 #ifndef QUEUE_H
 #define QUEUE_H
 
 #define MAX_STUDENTS 100
 #define AVG_SERVICE_TIME 3
 
+/* Token lifecycle states stored in SQLite `students.active` column */
+#define TOKEN_CANCELLED 0
+#define TOKEN_WAITING   1
+#define TOKEN_SERVED    2
+
+/* Queue lookup and action result codes */
+#define QUEUE_ERROR            -1
+#define QUEUE_NOT_FOUND         0
+#define QUEUE_OK                1
+#define QUEUE_ALREADY_SERVED    2
+#define QUEUE_ALREADY_CANCELLED 3
+#define QUEUE_FULL              4
+#define QUEUE_EMPTY             5
+
 typedef struct
 {
     int number;
-    char token[10];
+    char token[16];
     int active;
 } Student;
 
-/* Existing queue functions */
+/* Existing console queue functions */
 void joinQueue(void);
 void displayQueue(void);
 void callNext(void);
@@ -22,8 +35,10 @@ void estimateWaitingTime(void);
 /* Queue initialization */
 int initializeQueue(void);
 
-/* New functions for website API */
-int createQueueToken(Student *created);
+/* Shared core functions (used by both console app and HTTP API) */
+int createQueueToken(Student *created, int *peopleAhead);
 int getQueueStatus(int tokenNumber, Student *result, int *peopleAhead);
+int cancelQueueToken(int tokenNumber, Student *cancelled);
+int callNextToken(Student *called);
 
 #endif
