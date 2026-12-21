@@ -405,11 +405,15 @@ try {
     $hdrA = @{ "Authorization" = "Bearer $($regA.Json.sessionToken)" }
     $hdrB = @{ "Authorization" = "Bearer $($regB.Json.sessionToken)" }
 
-    # Student Alice joins AD001, receives HMAC verifyCode; Bob CANNOT cancel Alice's token (403); student CANNOT view analytics (401)
+    # Student Alice joins AD001, receives HMAC verifyCode; Bob CANNOT view or cancel Alice's token (403); student CANNOT view analytics (401)
     $joinA = Invoke-Api "POST" "$baseUrl/api/join?service=admin" $null $hdrA
+    $bobStatusA = Invoke-Api "GET" "$baseUrl/api/status?token=$($joinA.Json.token)" $null $hdrB
+    $aliceStatusA = Invoke-Api "GET" "$baseUrl/api/status?token=$($joinA.Json.token)" $null $hdrA
     $bobCancelA = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($joinA.Json.token)" $null $hdrB
     $stuAnalytics = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrA
-    Assert-True ($joinA.Status -eq 200 -and $joinA.Json.verifyCode.Length -eq 8) "P7 Alice joins admin token with 8-char HMAC verifyCode" $joinA.Body
+    Assert-True ($joinA.Status -eq 200 -and $joinA.Json.verifyCode.Length -eq 8 -and -not ($joinA.Body -match "staff\.html")) "P7 Alice joins admin token with 8-char code and no staff link" $joinA.Body
+    Assert-True ($bobStatusA.Status -eq 403) "P7 Bob blocked from viewing Alice's token status -> 403" $bobStatusA.Body
+    Assert-True ($aliceStatusA.Status -eq 200 -and $aliceStatusA.Json.token -eq $joinA.Json.token) "P7 Alice can view her own token status -> 200" $aliceStatusA.Body
     Assert-True ($bobCancelA.Status -eq 403) "P7 Bob blocked from cancelling Alice's token -> 403" $bobCancelA.Body
     Assert-True ($stuAnalytics.Status -eq 401) "P7 student blocked from /api/analytics -> 401" $stuAnalytics.Body
 
@@ -425,17 +429,26 @@ try {
     Assert-True ($meA.Status -eq 200 -and $meA.Json.myTokens.Count -ge 1 -and $meA.Json.myTokens[0].token -eq $joinA.Json.token) "P7 /api/auth/me lists Alice's token" $meA.Body
     Assert-True ($aliceCancel.Status -eq 200 -and $aliceCancel.Json.status -eq "cancelled") "P7 Alice cancels her own token -> 200" $aliceCancel.Body
 
-    # Staff login (seeded from env) can access /api/analytics and audit logs; logout invalidates session
+    # Staff login (seeded from env) can access /api/analytics and audit logs, cannot join as student; logout invalidates session
     $badLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"wrong"}'
     $staffLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"StaffPass!234"}'
     $hdrStaff = @{ "Authorization" = "Bearer $($staffLogin.Json.sessionToken)" }
+    $staffJoinBlocked = Invoke-Api "POST" "$baseUrl/api/join?service=canteen" $null $hdrStaff
     $analyticsOk = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
     $logoutStaff = Invoke-Api "POST" "$baseUrl/api/auth/logout" $null $hdrStaff
     $afterLogout = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
     Assert-True ($badLogin.Status -eq 401) "P7 bad staff password -> 401" $badLogin.Body
     Assert-True ($staffLogin.Status -eq 200 -and $staffLogin.Json.user.role -eq "staff") "P7 seeded staff login -> 200 role=staff" $staffLogin.Body
+    Assert-True ($staffJoinBlocked.Status -eq 403) "P7 staff account blocked from joining as student -> 403" $staffJoinBlocked.Body
     Assert-True ($analyticsOk.Status -eq 200 -and $analyticsOk.Json.auditLogs.Count -ge 5 -and $analyticsOk.Json.hourly.Count -eq 24) "P7 /api/analytics returns 24 hourly buckets and audit logs" "logs=$($analyticsOk.Json.auditLogs.Count) hourly=$($analyticsOk.Json.hourly.Count)"
     Assert-True ($logoutStaff.Status -eq 200 -and $afterLogout.Status -eq 401) "P7 logout invalidates staff session -> 401" "logout=$($logoutStaff.Status) after=$($afterLogout.Status)"
+
+    # Static separation check: student UI contains zero staff/admin links; staff UI still has analytics link
+    $stuHtml = Get-Content (Join-Path $repoRoot "frontend\index.html") -Raw
+    $stuJs = Get-Content (Join-Path $repoRoot "frontend\script.js") -Raw
+    $stfHtml = Get-Content (Join-Path $repoRoot "frontend\staff.html") -Raw
+    Assert-True (($stuHtml -notmatch 'staff\.html|admin\.html|Staff Panel') -and ($stuJs -notmatch 'staff\.html|admin\.html')) "P7 student UI contains zero staff/analytics links" "Found forbidden reference"
+    Assert-True ($stfHtml -match 'admin\.html') "P7 staff UI retains Analytics (admin.html) link" "Missing admin.html link"
 
     # Verify passwords in SQLite are salted PBKDF2 hashes, never plaintext
     $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'alice@campus.edu';").Trim()

@@ -1217,6 +1217,12 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Please sign in to join a queue\"}");
     }
 
+    if (isRequireAuthEnabled() && signedIn && strcmp(user.role, "staff") == 0)
+    {
+        return sendJson(conn, 403, "Forbidden",
+                        "{\"success\":false,\"error\":\"Staff accounts cannot join queues as students\"}");
+    }
+
     char serviceCode[MAX_SERVICE_LEN];
     if (!parseServiceCodeParam(conn, request, 1,
                                serviceCode, sizeof(serviceCode), NULL, NULL))
@@ -1263,12 +1269,12 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
              "\"estimatedWait\":%d,\"activeCounters\":%d,"
              "\"avgMinutes\":%.1f,\"estimateSource\":\"%s\","
              "\"sampleCount\":%d,\"paused\":false,"
-             "\"verifyCode\":\"%s\",\"verifyUrl\":\"/staff.html?verify=%s&sig=%s\"}",
+             "\"verifyCode\":\"%s\"}",
              created.token, created.serviceSeq,
              svc.code, svc.name, svc.prefix,
              peopleAhead, estimatedWait, est.activeCounters,
              est.avgMinutes, est.isHistorical ? "historical" : "baseline",
-             est.sampleCount, sig, created.token, sig);
+             est.sampleCount, sig);
 
     broadcastQueueEvent("join", svc.code);
     return sendJson(conn, 200, "OK", response);
@@ -1310,27 +1316,34 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not read token status\"}");
 
-    /* Hide verification signature from strangers when REQUIRE_AUTH is enabled */
-    int exposeSig = 1;
+    /* Strictly isolate student tokens when REQUIRE_AUTH is enabled */
     if (isRequireAuthEnabled())
     {
+        char staffActor[128] = {0};
+        int callerIsStaff = isCallerStaff(conn, staffActor, sizeof(staffActor));
         UserRecord user;
         int signedIn = getCurrentUser(conn, &user);
-        exposeSig = (signedIn && (user.id == result.ownerUserId ||
-                                  strcmp(user.role, "staff") == 0)) ||
-                    hasValidStaffKeyHeader(conn);
+
+        if (!signedIn && !callerIsStaff)
+        {
+            return sendJson(conn, 401, "Unauthorized",
+                            "{\"success\":false,\"error\":\"Please sign in to view token status\"}");
+        }
+
+        if (!callerIsStaff &&
+            (result.ownerUserId == 0 || user.id != result.ownerUserId))
+        {
+            appendAuditLog(user.email, "auth_failed", svc.code, result.token,
+                           "Blocked status check of another user's token");
+            return sendJson(conn, 403, "Forbidden",
+                            "{\"success\":false,\"error\":\"You can only view your own token status\"}");
+        }
     }
 
     char sig[16] = {0};
-    char verifyUrl[128] = {0};
-    if (exposeSig)
-    {
-        ql_compute_ticket_signature(signingSecret, result.token, sig, sizeof(sig));
-        snprintf(verifyUrl, sizeof(verifyUrl),
-                 "/staff.html?verify=%s&sig=%s", result.token, sig);
-    }
+    ql_compute_ticket_signature(signingSecret, result.token, sig, sizeof(sig));
 
-    char response[560];
+    char response[480];
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
              "\"service\":\"%s\",\"serviceName\":\"%s\",\"prefix\":\"%s\","
@@ -1338,7 +1351,7 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
              "\"activeCounters\":%d,\"avgMinutes\":%.1f,"
              "\"estimateSource\":\"%s\",\"sampleCount\":%d,"
              "\"counterId\":%d,\"paused\":%s,"
-             "\"verifyCode\":\"%s\",\"verifyUrl\":\"%s\"}",
+             "\"verifyCode\":\"%s\"}",
              result.token, result.serviceSeq,
              svc.code, svc.name, svc.prefix,
              statusStr,
@@ -1349,7 +1362,7 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
              est.sampleCount,
              result.counterId,
              paused ? "true" : "false",
-             sig, verifyUrl);
+             sig);
 
     return sendJson(conn, 200, "OK", response);
 }

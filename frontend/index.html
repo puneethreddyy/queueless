@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
     <!-- Subtle ambient glow background -->
@@ -30,8 +30,6 @@
             <a href="#dashboard">Dashboard</a>
             <a href="#how-it-works">How It Works</a>
             <a href="#features">Features</a>
-            <a href="staff.html">Staff Panel</a>
-            <a href="admin.html">Analytics</a>
         </nav>
 
         <div class="nav-actions">
@@ -280,11 +278,11 @@
 
                         <div class="verify-ticket-row hidden" id="verifyTicketRow">
                             <div>
-                                <span class="verify-kicker">HMAC Verify Code</span>
+                                <span class="verify-kicker">Ticket Receipt Code</span>
                                 <strong class="verify-code" id="panelVerifyCode">--------</strong>
                             </div>
                             <div class="verify-row-actions">
-                                <a href="#" class="btn btn-ghost btn-sm" id="panelVerifyLink" target="_blank" rel="noopener">Verify Link</a>
+                                <button type="button" class="btn btn-ghost btn-sm" id="copyVerifyBtn">Copy Code</button>
                                 <button type="button" class="btn btn-ghost btn-sm" id="printTicketBtn">Print</button>
                             </div>
                         </div>
@@ -381,7 +379,7 @@
                         <strong>C + CivetWeb + SQLite</strong> backend and a clean <strong>HTML, CSS &amp; Vanilla JavaScript</strong> frontend — no heavy frameworks required.
                     </p>
                     <p class="about-note">
-                        Coming next on the roadmap: Staff Operations Dashboard (Phase 3), live auto-updating queues (Phase 4), and separate counters for Canteen, Xerox, Admin, and Library (Phase 5).
+                        Join a campus queue, check your live position and estimated wait time, and cancel anytime if your plans change.
                     </p>
                 </div>
 
@@ -412,8 +410,7 @@
                 <a href="#home">Home</a>
                 <a href="#dashboard">Dashboard</a>
                 <a href="#how-it-works">How It Works</a>
-                <a href="staff.html">Staff Panel</a>
-                <a href="admin.html">Analytics</a>
+                <a href="#features">Features</a>
             </div>
         </div>
         <div class="footer-bottom">
@@ -463,6 +460,6 @@
     <!-- Toast Notification Stack -->
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="script.js?v=6"></script>
+    <script src="script.js?v=7"></script>
 </body>
 </html>

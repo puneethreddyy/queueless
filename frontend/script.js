@@ -92,7 +92,7 @@ const elements = {
     myTokensList: document.getElementById("myTokensList"),
     verifyTicketRow: document.getElementById("verifyTicketRow"),
     panelVerifyCode: document.getElementById("panelVerifyCode"),
-    panelVerifyLink: document.getElementById("panelVerifyLink"),
+    copyVerifyBtn: document.getElementById("copyVerifyBtn"),
     printTicketBtn: document.getElementById("printTicketBtn")
 };
 
@@ -379,8 +379,8 @@ function computeProgress(data, initialAhead) {
     if (status === "skipped") {
         return {
             percent: 45,
-            label: "Skipped by staff",
-            note: "Please check at the counter — staff can still mark your token as served."
+            label: "Skipped — check at counter",
+            note: "Your turn was passed. Please visit the counter for assistance."
         };
     }
 
@@ -464,7 +464,7 @@ function renderTokenData(data, initialAhead) {
         const ctr = data.counterId > 0 ? ` at Counter ${data.counterId}` : "";
         elements.panelMessage.textContent = `Your token was called and marked as served${ctr}.`;
     } else if (data.status === "skipped") {
-        elements.panelMessage.textContent = "Your token was skipped by staff. Visit the counter to be served or cancel your spot.";
+        elements.panelMessage.textContent = "Your turn was passed. Visit the counter or cancel your token if you no longer need it.";
     } else {
         elements.panelMessage.textContent = "This token has been cancelled. You can join again anytime.";
     }
@@ -481,7 +481,6 @@ function renderTokenData(data, initialAhead) {
 
     if (data.verifyCode) {
         elements.panelVerifyCode.textContent = data.verifyCode;
-        elements.panelVerifyLink.href = data.verifyUrl || `/staff.html?verify=${encodeURIComponent(data.token)}&sig=${encodeURIComponent(data.verifyCode)}`;
         elements.verifyTicketRow.classList.remove("hidden");
     } else {
         elements.verifyTicketRow.classList.add("hidden");
@@ -541,7 +540,7 @@ async function joinQueue(scrollToDashboard = false) {
 
         if (!response.ok || !data.success) {
             if (response.status === 503 && data.paused) {
-                showToast("Queue is paused", data.error || "Staff temporarily paused new joins.", "info");
+                showToast("Queue is paused", data.error || "This queue is temporarily paused.", "info");
             } else {
                 showToast("Could not join queue", data.error || "Please try again.", "error");
             }
@@ -626,7 +625,7 @@ async function checkQueue(explicitToken, options = {}) {
         if (silent && previous) {
             if (previous.status === "waiting" && data.status === "served") {
                 const ctr = data.counterId > 0 ? ` (Counter ${data.counterId})` : "";
-                showToast(`It's your turn! (${data.token})`, `Staff marked your token as served${ctr}.`, "info");
+                showToast(`It's your turn! (${data.token})`, `Your token has been called${ctr}.`, "info");
             } else if (previous.status === "waiting" && data.status === "skipped") {
                 showToast(`Token ${data.token} skipped`, "Please check at the counter.", "info");
             } else if (previous.status === "waiting" && data.status === "cancelled") {
@@ -769,6 +768,18 @@ function bindEvents() {
         resetHeroPreview();
         showToast("Cleared", "Saved token removed from this browser.", "info");
     });
+
+    if (elements.copyVerifyBtn) {
+        elements.copyVerifyBtn.addEventListener("click", async () => {
+            if (!currentTokenData || !currentTokenData.verifyCode) return;
+            try {
+                await navigator.clipboard.writeText(currentTokenData.verifyCode);
+                showToast("Copied!", "Receipt code copied to clipboard.", "success");
+            } catch {
+                showToast("Copy failed", "Please select and copy the code manually.", "error");
+            }
+        });
+    }
 
     if (elements.printTicketBtn) {
         elements.printTicketBtn.addEventListener("click", () => window.print());
