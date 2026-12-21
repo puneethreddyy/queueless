@@ -8,8 +8,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=4">
-    <link rel="stylesheet" href="staff.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
+    <link rel="stylesheet" href="staff.css?v=5">
 </head>
 <body>
     <div class="ambient-bg" aria-hidden="true">
@@ -65,7 +65,7 @@
                 <div>
                     <span class="section-tag">OPERATIONS CONSOLE</span>
                     <h1>Live Queue Control</h1>
-                    <p class="staff-subtitle">Call the next waiting student, skip no-shows, mark tokens served or cancelled, and pause incoming joins anytime.</p>
+                    <p class="staff-subtitle">Manage every campus service queue independently, assign serving counters, adjust active counter capacity, and pause joins anytime.</p>
                 </div>
 
                 <div class="staff-primary-actions">
@@ -78,6 +78,25 @@
                     <button type="button" class="btn btn-ghost btn-lg" id="refreshBtn">
                         Refresh
                     </button>
+                </div>
+            </section>
+
+            <!-- Service Selector & Counter Controls -->
+            <section class="service-toolbar card">
+                <div class="service-pills" id="servicePills" role="tablist" aria-label="Select service queue"></div>
+                <div class="counter-controls">
+                    <div class="counter-group">
+                        <label for="servingCounterSelect">Serving as</label>
+                        <select id="servingCounterSelect" class="input-field input-compact"></select>
+                    </div>
+                    <div class="counter-group">
+                        <span>Active Counters</span>
+                        <div class="stepper">
+                            <button type="button" class="stepper-btn" id="counterMinusBtn" aria-label="Decrease active counters">-</button>
+                            <strong id="activeCountersValue">1</strong>
+                            <button type="button" class="stepper-btn" id="counterPlusBtn" aria-label="Increase active counters">+</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
@@ -190,6 +209,7 @@
                                 <tr>
                                     <th>Token</th>
                                     <th>Outcome</th>
+                                    <th>Counter</th>
                                 </tr>
                             </thead>
                             <tbody id="completedTableBody"></tbody>
@@ -215,6 +235,6 @@
 
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="staff.js?v=4"></script>
+    <script src="staff.js?v=5"></script>
 </body>
 </html>

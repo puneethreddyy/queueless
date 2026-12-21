@@ -116,6 +116,125 @@
     gap: 12px;
 }
 
+/* Service Toolbar & Counter Controls */
+.service-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px 20px;
+    margin-bottom: 18px;
+}
+
+.service-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.svc-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.svc-pill-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+}
+
+.svc-pill-btn.active {
+    background: var(--violet-soft);
+    border-color: rgba(167, 139, 250, 0.48);
+    color: var(--text-primary);
+}
+
+.svc-pill-btn .pill-count {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--lime);
+}
+
+.counter-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+}
+
+.counter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+}
+
+.input-compact {
+    padding: 7px 10px;
+    width: auto;
+    min-width: 120px;
+    font-size: 0.85rem;
+}
+
+.stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 3px 6px;
+}
+
+.stepper strong {
+    min-width: 22px;
+    text-align: center;
+    font-family: var(--font-mono);
+    color: var(--lime);
+}
+
+.stepper-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    font-weight: 700;
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.stepper-btn:hover:not(:disabled) {
+    border-color: var(--lime);
+    color: var(--lime);
+}
+
+.stepper-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+@media (min-width: 900px) {
+    .service-toolbar {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+    }
+}
+
 /* KPI Grid */
 .kpi-grid {
     display: grid;

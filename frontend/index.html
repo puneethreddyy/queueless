@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
     <!-- Subtle ambient glow background -->
@@ -138,8 +138,11 @@
             <div class="section-header">
                 <span class="section-tag">STUDENT DASHBOARD</span>
                 <h2>Manage your queue in real time</h2>
-                <p>Generate a digital token, track your live queue position, check estimated waiting time, or cancel your spot anytime.</p>
+                <p>Pick any live campus service, receive a dedicated token sequence, and watch your position update instantly over WebSockets.</p>
             </div>
+
+            <!-- Live Campus Services Strip -->
+            <div class="services-strip" id="servicesStrip" aria-label="Live service queues"></div>
 
             <div class="dashboard-grid">
                 <!-- Left Column: Controls -->
@@ -157,13 +160,13 @@
                         <div class="field-group">
                             <label for="serviceSelect">Select Service Queue</label>
                             <select id="serviceSelect" class="input-field">
-                                <option value="general" selected>General Campus Queue (QL Series — Live)</option>
-                                <option value="canteen" disabled>Campus Canteen (Coming in Phase 5)</option>
-                                <option value="xerox" disabled>Xerox &amp; Printing Shop (Coming in Phase 5)</option>
-                                <option value="admin" disabled>Admin Office (Coming in Phase 5)</option>
-                                <option value="library" disabled>Library Desk (Coming in Phase 5)</option>
+                                <option value="general" selected>General Campus Queue (QL)</option>
+                                <option value="canteen">Campus Canteen (CN)</option>
+                                <option value="xerox">Xerox &amp; Printing Shop (XR)</option>
+                                <option value="admin">Admin Office (AD)</option>
+                                <option value="library">Library Desk (LB)</option>
                             </select>
-                            <p class="field-hint">Single unified SQLite queue is live now. Separate service counters arrive in Phase 5.</p>
+                            <p class="field-hint" id="serviceHint">Select any campus queue to see active counters and wait estimate.</p>
                         </div>
 
                         <button type="button" class="btn btn-primary btn-block" id="joinQueueBtn">
@@ -189,7 +192,7 @@
                                         type="text"
                                         id="tokenInput"
                                         class="input-field mono-input"
-                                        placeholder="e.g. QL001"
+                                        placeholder="e.g. QL001 or CN001"
                                         maxlength="16"
                                         autocomplete="off"
                                         spellcheck="false"
@@ -265,7 +268,7 @@
 
                         <div class="meta-row">
                             <span>Last checked: <strong id="lastCheckedText">—</strong></span>
-                            <span>Service: <strong>General Queue</strong></span>
+                            <span>Service: <strong id="panelServiceName">General Queue</strong></span>
                         </div>
 
                         <div class="panel-actions">
@@ -407,6 +410,6 @@
     <!-- Toast Notification Stack -->
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="script.js?v=4"></script>
+    <script src="script.js?v=5"></script>
 </body>
 </html>

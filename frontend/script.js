@@ -1,17 +1,23 @@
 /* ==========================================================
-   QueueLess — Phase 2 Student Dashboard Logic
-   Connects cleanly to:
-     - POST /api/join
-     - GET  /api/status?token=QL001
-     - POST /api/cancel?token=QL001
+   QueueLess — Student Dashboard (Multi-Service + Live WS + Smart ETA)
+   Connects to:
+     - GET  /api/services
+     - POST /api/join?service=<code>
+     - GET  /api/status?token=<TOKEN>
+     - POST /api/cancel?token=<TOKEN>
+     - WS   /ws
    ========================================================== */
 
 const STORAGE_KEY = "queueless_active_token_v1";
-const TOKEN_REGEX = /^QL\d{3,}$/;
+const TOKEN_REGEX = /^[A-Z]{2}\d{3,}$/;
 
 const elements = {
     menuToggle: document.getElementById("menuToggle"),
     navLinks: document.getElementById("navLinks"),
+
+    servicesStrip: document.getElementById("servicesStrip"),
+    serviceSelect: document.getElementById("serviceSelect"),
+    serviceHint: document.getElementById("serviceHint"),
 
     heroJoinBtn: document.getElementById("heroJoinBtn"),
     joinQueueBtn: document.getElementById("joinQueueBtn"),
@@ -44,6 +50,7 @@ const elements = {
     copyTokenBtn: document.getElementById("copyTokenBtn"),
     panelStatusBadge: document.getElementById("panelStatusBadge"),
     panelMessage: document.getElementById("panelMessage"),
+    panelServiceName: document.getElementById("panelServiceName"),
     statPosition: document.getElementById("statPosition"),
     statAhead: document.getElementById("statAhead"),
     statWait: document.getElementById("statWait"),
@@ -66,6 +73,7 @@ const elements = {
     toastContainer: document.getElementById("toastContainer")
 };
 
+let servicesCache = [];
 let currentTokenData = null;
 let isBusy = false;
 let liveSocket = null;
@@ -97,7 +105,6 @@ function saveTokenMeta(token, peopleAhead) {
     const existing = loadSavedMeta();
     let initialAhead = peopleAhead;
 
-    // Keep the highest observed initialAhead for the same token so progress moves forward cleanly
     if (existing && existing.token === token && existing.initialAhead !== null) {
         initialAhead = Math.max(existing.initialAhead, peopleAhead);
     }
@@ -105,7 +112,7 @@ function saveTokenMeta(token, peopleAhead) {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, initialAhead }));
     } catch {
-        // Storage might be disabled in private mode
+        // Ignore private mode restrictions
     }
 
     updateSavedBar(token);
@@ -197,7 +204,8 @@ function setBusy(busy, activeLabel) {
     elements.heroJoinBtn.disabled = busy;
     elements.checkStatusBtn.disabled = busy;
     elements.refreshStatusBtn.disabled = busy;
-    elements.cancelTokenBtn.disabled = busy || !currentTokenData || (currentTokenData.status !== "waiting" && currentTokenData.status !== "skipped");
+    elements.cancelTokenBtn.disabled = busy || !currentTokenData ||
+        (currentTokenData.status !== "waiting" && currentTokenData.status !== "skipped");
     elements.confirmCancelBtn.disabled = busy;
 
     const joinLabel = elements.joinQueueBtn.querySelector(".btn-label");
@@ -222,12 +230,116 @@ function normalizeToken(raw) {
     return String(raw || "").trim().toUpperCase();
 }
 
-function computeProgress(status, peopleAhead, initialAhead) {
+function clearElement(node) {
+    while (node.firstChild) {
+        node.removeChild(node.firstChild);
+    }
+}
+
+/* ---------- Live services overview ---------- */
+function updateServiceHint() {
+    const selected = servicesCache.find((s) => s.code === elements.serviceSelect.value);
+    if (!selected) return;
+
+    const src = selected.estimateSource === "historical"
+        ? `Historical avg ${selected.avgMinutes.toFixed(1)} min (${selected.sampleCount} samples)`
+        : `Baseline avg ${selected.baseAvgMinutes} min`;
+    const counterText = `${selected.activeCounters} counter${selected.activeCounters === 1 ? "" : "s"}`;
+    const pausedText = selected.paused ? " · PAUSED" : "";
+    elements.serviceHint.textContent = `${counterText} · ${selected.waiting} waiting · ${src}${pausedText}`;
+}
+
+function renderServicesStrip() {
+    if (!elements.servicesStrip) return;
+    clearElement(elements.servicesStrip);
+
+    const selectedCode = elements.serviceSelect.value;
+
+    servicesCache.forEach((svc) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "svc-card";
+        if (svc.code === selectedCode) card.classList.add("selected");
+        if (svc.paused) card.classList.add("is-paused");
+
+        const top = document.createElement("div");
+        top.className = "svc-card-top";
+
+        const prefix = document.createElement("span");
+        prefix.className = "svc-prefix";
+        prefix.textContent = svc.prefix;
+
+        const state = document.createElement("span");
+        state.className = "svc-state" + (svc.paused ? " paused" : "");
+        state.textContent = svc.paused
+            ? "Paused"
+            : `${svc.activeCounters} ctr`;
+
+        top.appendChild(prefix);
+        top.appendChild(state);
+
+        const name = document.createElement("span");
+        name.className = "svc-name";
+        name.textContent = svc.name;
+
+        const meta = document.createElement("div");
+        meta.className = "svc-meta";
+
+        const waitSpan = document.createElement("span");
+        waitSpan.textContent = `${svc.waiting} waiting`;
+
+        const etaSpan = document.createElement("span");
+        etaSpan.textContent = svc.waiting === 0 ? "No wait" : `~${svc.nextWaitMinutes} min`;
+
+        meta.appendChild(waitSpan);
+        meta.appendChild(etaSpan);
+
+        card.appendChild(top);
+        card.appendChild(name);
+        card.appendChild(meta);
+
+        card.addEventListener("click", () => {
+            elements.serviceSelect.value = svc.code;
+            renderServicesStrip();
+            updateServiceHint();
+        });
+
+        elements.servicesStrip.appendChild(card);
+    });
+}
+
+async function loadServices() {
+    try {
+        const response = await fetch("/api/services");
+        const data = await response.json();
+        setConnectionState("online");
+
+        if (response.ok && data.success && Array.isArray(data.services)) {
+            servicesCache = data.services;
+            renderServicesStrip();
+            updateServiceHint();
+        }
+    } catch (error) {
+        console.error("Load Services Error:", error);
+        setConnectionState("offline");
+    }
+}
+
+/* ---------- Progress & Badges ---------- */
+function computeProgress(data, initialAhead) {
+    const status = data.status;
+    const peopleAhead = data.peopleAhead || 0;
+    const counters = data.activeCounters || 1;
+    const avgLabel = data.estimateSource === "historical"
+        ? `${Number(data.avgMinutes).toFixed(1)} min avg from ${data.sampleCount} recent serves`
+        : `${Number(data.avgMinutes || 3).toFixed(1)} min baseline avg`;
+
     if (status === "served") {
+        const ctr = data.counterId > 0 ? ` at Counter ${data.counterId}` : "";
         return {
             percent: 100,
             label: "Completed",
-            note: "This token has been served."
+            note: `This token has been served${ctr}.`
         };
     }
 
@@ -251,7 +363,7 @@ function computeProgress(status, peopleAhead, initialAhead) {
         return {
             percent: 95,
             label: "You're next in line!",
-            note: "Head to the counter — there are no waiting tokens ahead of you."
+            note: `Head to the counter (${counters} active counter${counters === 1 ? "" : "s"}).`
         };
     }
 
@@ -262,14 +374,14 @@ function computeProgress(status, peopleAhead, initialAhead) {
         return {
             percent: clamped,
             label: moved > 0 ? `${moved} ahead served/cancelled` : "Waiting in queue",
-            note: `Started with ${initialAhead} ahead. Calculated at 3 minutes per waiting person ahead.`
+            note: `Started with ${initialAhead} ahead · ${avgLabel} across ${counters} counter${counters === 1 ? "" : "s"}.`
         };
     }
 
     return {
         percent: 10,
         label: "Waiting in queue",
-        note: "Calculated using 3 minutes average service time per person ahead."
+        note: `Estimated using ${avgLabel} across ${counters} counter${counters === 1 ? "" : "s"}.`
     };
 }
 
@@ -299,7 +411,7 @@ function applyProgressBar(fillEl, trackEl, percent, status) {
     trackEl.setAttribute("aria-valuenow", String(percent));
 }
 
-/* ---------- Render Functions ---------- */
+/* ---------- Render Token ---------- */
 function renderTokenData(data, initialAhead) {
     currentTokenData = data;
 
@@ -307,23 +419,25 @@ function renderTokenData(data, initialAhead) {
     const positionText = isWaiting ? "#" + (data.peopleAhead + 1) : "—";
     const aheadText = isWaiting ? String(data.peopleAhead) : "0";
     const waitText = isWaiting ? data.estimatedWait + " min" : "—";
-    const progress = computeProgress(data.status, data.peopleAhead, initialAhead);
+    const progress = computeProgress(data, initialAhead);
+    const serviceName = data.serviceName || "General Queue";
 
-    // Dashboard right panel
     elements.emptyState.classList.add("hidden");
     elements.tokenPanel.classList.remove("hidden");
     elements.cancelConfirmBanner.classList.add("hidden");
 
     elements.panelToken.textContent = data.token;
     elements.confirmTokenLabel.textContent = data.token;
+    elements.panelServiceName.textContent = serviceName;
     applyBadge(elements.panelStatusBadge, data.status);
 
     if (data.status === "waiting") {
         elements.panelMessage.textContent = data.peopleAhead === 0
-            ? "You are first in line! Please stay ready."
-            : `There ${data.peopleAhead === 1 ? "is 1 person" : `are ${data.peopleAhead} people`} waiting ahead of you.`;
+            ? `You are first in line for ${serviceName}! Please stay ready.`
+            : `There ${data.peopleAhead === 1 ? "is 1 person" : `are ${data.peopleAhead} people`} waiting ahead of you in ${serviceName}.`;
     } else if (data.status === "served") {
-        elements.panelMessage.textContent = "Your token has already been called and marked as served.";
+        const ctr = data.counterId > 0 ? ` at Counter ${data.counterId}` : "";
+        elements.panelMessage.textContent = `Your token was called and marked as served${ctr}.`;
     } else if (data.status === "skipped") {
         elements.panelMessage.textContent = "Your token was skipped by staff. Visit the counter to be served or cancel your spot.";
     } else {
@@ -341,7 +455,7 @@ function renderTokenData(data, initialAhead) {
     elements.cancelTokenBtn.disabled = !(isWaiting || data.status === "skipped");
 
     // Mirror active token into Hero ticket card
-    elements.heroCardLabel.textContent = "YOUR LIVE TOKEN";
+    elements.heroCardLabel.textContent = serviceName.toUpperCase();
     elements.heroCardToken.textContent = data.token;
     applyBadge(elements.heroCardBadge, data.status);
     elements.heroCardSubtitle.textContent = data.status === "waiting"
@@ -365,7 +479,7 @@ function resetHeroPreview() {
 
     elements.heroCardLabel.textContent = "SAMPLE DIGITAL TICKET";
     elements.heroCardToken.textContent = "QL001";
-    elements.heroCardBadge.classList.remove("badge-served", "badge-cancelled");
+    elements.heroCardBadge.classList.remove("badge-served", "badge-cancelled", "badge-skipped");
     elements.heroCardBadge.classList.add("badge-waiting");
     elements.heroCardBadge.textContent = "Ready";
     elements.heroCardSubtitle.textContent = "Join the queue to receive your real token";
@@ -383,14 +497,18 @@ async function joinQueue(scrollToDashboard = false) {
     setInputError("");
     setBusy(true, "join");
 
+    const serviceCode = elements.serviceSelect.value || "general";
+
     try {
-        const response = await fetch("/api/join", { method: "POST" });
+        const response = await fetch("/api/join?service=" + encodeURIComponent(serviceCode), {
+            method: "POST"
+        });
         const data = await response.json();
         setConnectionState("online");
 
         if (!response.ok || !data.success) {
             if (response.status === 503 && data.paused) {
-                showToast("Queue is paused", "Staff temporarily paused new joins. Please try again shortly.", "info");
+                showToast("Queue is paused", data.error || "Staff temporarily paused new joins.", "info");
             } else {
                 showToast("Could not join queue", data.error || "Please try again.", "error");
             }
@@ -399,10 +517,11 @@ async function joinQueue(scrollToDashboard = false) {
 
         const initialAhead = saveTokenMeta(data.token, data.peopleAhead);
         renderTokenData(data, initialAhead);
+        loadServices();
 
         showToast(
             `Token ${data.token} generated!`,
-            `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · Est. wait ${data.estimatedWait} min`,
+            `${data.serviceName} · #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · ~${data.estimatedWait} min`,
             "success"
         );
 
@@ -423,14 +542,14 @@ async function checkQueue(explicitToken, options = {}) {
     const token = normalizeToken(explicitToken !== undefined ? explicitToken : elements.tokenInput.value);
 
     if (!token) {
-        setInputError("Please enter a token ID like QL001.");
-        if (!silent) showToast("Token required", "Enter a token like QL001 to check status.", "error");
+        setInputError("Please enter a token ID like QL001 or CN001.");
+        if (!silent) showToast("Token required", "Enter a token like QL001 or CN001.", "error");
         return;
     }
 
     if (!TOKEN_REGEX.test(token)) {
-        setInputError("Invalid format. Use QL followed by at least 3 digits (example: QL001).");
-        if (!silent) showToast("Invalid format", "Example valid format: QL001", "error");
+        setInputError("Invalid format. Use 2 uppercase letters + at least 3 digits (e.g. QL001, CN001).");
+        if (!silent) showToast("Invalid format", "Example valid formats: QL001, CN001, XR001, AD001, LB001", "error");
         return;
     }
 
@@ -455,11 +574,12 @@ async function checkQueue(explicitToken, options = {}) {
             return;
         }
 
+        const savedMeta = loadSavedMeta();
         const initialAhead = data.status === "waiting"
             ? saveTokenMeta(data.token, data.peopleAhead)
-            : (loadSavedMeta()?.token === data.token ? loadSavedMeta().initialAhead : null);
+            : (savedMeta?.token === data.token ? savedMeta.initialAhead : null);
 
-        if (data.status !== "waiting" && loadSavedMeta()?.token === data.token) {
+        if (data.status !== "waiting" && savedMeta?.token === data.token) {
             updateSavedBar(data.token);
         }
 
@@ -471,7 +591,8 @@ async function checkQueue(explicitToken, options = {}) {
 
         if (silent && previous) {
             if (previous.status === "waiting" && data.status === "served") {
-                showToast(`It's your turn! (${data.token})`, "Staff marked your token as served.", "info");
+                const ctr = data.counterId > 0 ? ` (Counter ${data.counterId})` : "";
+                showToast(`It's your turn! (${data.token})`, `Staff marked your token as served${ctr}.`, "info");
             } else if (previous.status === "waiting" && data.status === "skipped") {
                 showToast(`Token ${data.token} skipped`, "Please check at the counter.", "info");
             } else if (previous.status === "waiting" && data.status === "cancelled") {
@@ -487,7 +608,7 @@ async function checkQueue(explicitToken, options = {}) {
                 ? "success"
                 : (data.status === "cancelled" ? "error" : "info");
             const desc = data.status === "waiting"
-                ? `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · ${data.estimatedWait} min wait`
+                ? `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · ~${data.estimatedWait} min wait`
                 : `Status: ${data.status.charAt(0).toUpperCase() + data.status.slice(1)}`;
             showToast(`Token ${data.token}`, desc, toastType);
         }
@@ -524,12 +645,14 @@ async function cancelActiveToken() {
 
         elements.cancelConfirmBanner.classList.add("hidden");
         renderTokenData({
+            ...currentTokenData,
             token: data.token,
             number: data.number,
             status: "cancelled",
             peopleAhead: 0,
             estimatedWait: 0
         }, null);
+        loadServices();
 
         showToast(`Token ${data.token} cancelled`, "Your spot has been released for the next person.", "info");
     } catch (error) {
@@ -551,9 +674,8 @@ async function copyTokenToClipboard() {
     }
 }
 
-/* ---------- Event Listeners ---------- */
+/* ---------- Events ---------- */
 function bindEvents() {
-    // Mobile menu toggle
     elements.menuToggle.addEventListener("click", () => {
         const isOpen = elements.navLinks.classList.toggle("open");
         elements.menuToggle.setAttribute("aria-expanded", String(isOpen));
@@ -566,11 +688,14 @@ function bindEvents() {
         });
     });
 
-    // Join buttons
+    elements.serviceSelect.addEventListener("change", () => {
+        renderServicesStrip();
+        updateServiceHint();
+    });
+
     elements.heroJoinBtn.addEventListener("click", () => joinQueue(true));
     elements.joinQueueBtn.addEventListener("click", () => joinQueue(false));
 
-    // Check status form
     elements.statusForm.addEventListener("submit", (event) => {
         event.preventDefault();
         checkQueue(elements.tokenInput.value, { silent: false, source: "check" });
@@ -582,7 +707,6 @@ function bindEvents() {
         }
     });
 
-    // Refresh & Copy
     elements.refreshStatusBtn.addEventListener("click", () => {
         if (currentTokenData) {
             checkQueue(currentTokenData.token, { silent: false, source: "refresh" });
@@ -591,7 +715,6 @@ function bindEvents() {
 
     elements.copyTokenBtn.addEventListener("click", copyTokenToClipboard);
 
-    // Cancel inline confirmation
     elements.cancelTokenBtn.addEventListener("click", () => {
         if (currentTokenData && (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
             elements.cancelConfirmBanner.classList.remove("hidden");
@@ -604,7 +727,6 @@ function bindEvents() {
 
     elements.confirmCancelBtn.addEventListener("click", cancelActiveToken);
 
-    // Clear saved device token
     elements.clearSavedBtn.addEventListener("click", () => {
         clearSavedMeta();
         elements.tokenInput.value = "";
@@ -619,6 +741,7 @@ function startFallbackPolling() {
     if (fallbackPollTimer !== null) return;
     fallbackPollTimer = window.setInterval(() => {
         if (document.hidden) return;
+        loadServices();
         if (currentTokenData && (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
             checkQueue(currentTokenData.token, { silent: true, source: "refresh" });
         }
@@ -669,9 +792,13 @@ function connectLiveUpdates() {
     liveSocket.addEventListener("message", (event) => {
         try {
             const msg = JSON.parse(event.data);
-            if (msg.type === "queue_updated" && currentTokenData &&
-                (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
-                checkQueue(currentTokenData.token, { silent: true, source: "refresh" });
+            if (msg.type === "queue_updated") {
+                loadServices();
+                if (currentTokenData &&
+                    (currentTokenData.status === "waiting" || currentTokenData.status === "skipped") &&
+                    (!msg.service || msg.service === currentTokenData.service)) {
+                    checkQueue(currentTokenData.token, { silent: true, source: "refresh" });
+                }
             }
         } catch {
             // Ignore malformed socket frames
@@ -693,6 +820,7 @@ function connectLiveUpdates() {
 /* ---------- Boot ---------- */
 function init() {
     bindEvents();
+    loadServices();
 
     const saved = loadSavedMeta();
     if (saved) {

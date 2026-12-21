@@ -1,16 +1,9 @@
 /* ==========================================================
-   QueueLess — Phase 3 Staff Operations Dashboard Logic
-   Connects cleanly to:
-     - GET  /api/queue
-     - POST /api/call-next
-     - POST /api/serve?token=QL001
-     - POST /api/skip?token=QL001
-     - POST /api/cancel?token=QL001
-     - POST /api/pause
-     - POST /api/resume
+   QueueLess — Staff Operations Dashboard (Multi-Service + Counters + WS)
    ========================================================== */
 
 const STAFF_KEY_STORAGE = "queueless_staff_key_v1";
+const STAFF_SERVICE_STORAGE = "queueless_staff_service_v1";
 
 const el = {
     queueStatePill: document.getElementById("queueStatePill"),
@@ -26,6 +19,12 @@ const el = {
     callNextBtn: document.getElementById("callNextBtn"),
     pauseToggleBtn: document.getElementById("pauseToggleBtn"),
     refreshBtn: document.getElementById("refreshBtn"),
+
+    servicePills: document.getElementById("servicePills"),
+    servingCounterSelect: document.getElementById("servingCounterSelect"),
+    counterMinusBtn: document.getElementById("counterMinusBtn"),
+    counterPlusBtn: document.getElementById("counterPlusBtn"),
+    activeCountersValue: document.getElementById("activeCountersValue"),
 
     kpiWaiting: document.getElementById("kpiWaiting"),
     kpiNext: document.getElementById("kpiNext"),
@@ -65,6 +64,8 @@ const el = {
     toastContainer: document.getElementById("toastContainer")
 };
 
+let servicesCache = [];
+let selectedService = loadSavedService();
 let lastSnapshot = null;
 let pendingCancelToken = null;
 let isBusy = false;
@@ -74,7 +75,7 @@ let wsReconnectTimer = null;
 let fallbackPollTimer = null;
 let isUnlocked = false;
 
-/* ---------- Staff key helpers (sessionStorage clears when tab closes) ---------- */
+/* ---------- Storage helpers ---------- */
 function getStaffKey() {
     try {
         return sessionStorage.getItem(STAFF_KEY_STORAGE) || "";
@@ -88,13 +89,35 @@ function setStaffKey(key) {
         if (key) sessionStorage.setItem(STAFF_KEY_STORAGE, key);
         else sessionStorage.removeItem(STAFF_KEY_STORAGE);
     } catch {
-        // Ignore storage restrictions
+        // Ignore
+    }
+}
+
+function loadSavedService() {
+    try {
+        return sessionStorage.getItem(STAFF_SERVICE_STORAGE) || "general";
+    } catch {
+        return "general";
+    }
+}
+
+function saveSelectedService(code) {
+    selectedService = code;
+    try {
+        sessionStorage.setItem(STAFF_SERVICE_STORAGE, code);
+    } catch {
+        // Ignore
     }
 }
 
 function authHeaders() {
     const key = getStaffKey();
     return key ? { "X-Staff-Key": key } : {};
+}
+
+function getSelectedCounter() {
+    const val = parseInt(el.servingCounterSelect.value, 10);
+    return Number.isInteger(val) && val >= 1 ? val : 1;
 }
 
 /* ---------- UI Helpers ---------- */
@@ -172,6 +195,8 @@ function setBusy(busy) {
     el.refreshBtn.disabled = busy;
     el.pauseToggleBtn.disabled = busy;
     el.staffConfirmCancelBtn.disabled = busy;
+    el.counterMinusBtn.disabled = busy || !lastSnapshot || lastSnapshot.activeCounters <= 1;
+    el.counterPlusBtn.disabled = busy || !lastSnapshot || lastSnapshot.activeCounters >= 10;
     el.callNextBtn.disabled = busy || !lastSnapshot || lastSnapshot.counts.waiting === 0;
 }
 
@@ -209,6 +234,51 @@ function clearElement(node) {
     }
 }
 
+/* ---------- Render Services & Counters ---------- */
+function renderServicePills() {
+    clearElement(el.servicePills);
+    servicesCache.forEach((svc) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "svc-pill-btn";
+        btn.setAttribute("role", "tab");
+        const isActive = svc.code === selectedService;
+        btn.setAttribute("aria-selected", String(isActive));
+        if (isActive) btn.classList.add("active");
+
+        const label = document.createElement("span");
+        label.textContent = svc.name;
+
+        const count = document.createElement("span");
+        count.className = "pill-count";
+        count.textContent = svc.paused ? "PAUSED" : String(svc.waiting);
+
+        btn.appendChild(label);
+        btn.appendChild(count);
+        btn.addEventListener("click", () => {
+            if (selectedService === svc.code) return;
+            saveSelectedService(svc.code);
+            hideCancelConfirm();
+            renderServicePills();
+            loadQueue(false);
+        });
+
+        el.servicePills.appendChild(btn);
+    });
+}
+
+function syncCounterSelect(activeCounters) {
+    const previous = getSelectedCounter();
+    clearElement(el.servingCounterSelect);
+    for (let i = 1; i <= activeCounters; i++) {
+        const opt = document.createElement("option");
+        opt.value = String(i);
+        opt.textContent = `Counter ${i}`;
+        el.servingCounterSelect.appendChild(opt);
+    }
+    el.servingCounterSelect.value = String(Math.min(previous, activeCounters));
+}
+
 /* ---------- Render Snapshot ---------- */
 function renderSnapshot(data) {
     lastSnapshot = data;
@@ -219,21 +289,26 @@ function renderSnapshot(data) {
     const cancelled = data.counts.cancelled || 0;
     const skipped = data.counts.skipped || 0;
     const completed = served + cancelled;
-    const avg = data.avgServiceTime || 3;
+    const counters = data.activeCounters || 1;
+    const avgMin = Number(data.avgMinutes || data.avgServiceTime || 3);
 
     // Header state pill + pause button
     el.queueStatePill.classList.remove("state-open", "state-paused");
     if (data.paused) {
         el.queueStatePill.classList.add("state-paused");
-        el.queueStatePill.textContent = "Paused";
+        el.queueStatePill.textContent = `${data.prefix} Paused`;
         el.pauseToggleBtn.textContent = "Resume Queue";
     } else {
         el.queueStatePill.classList.add("state-open");
-        el.queueStatePill.textContent = "Open";
+        el.queueStatePill.textContent = `${data.prefix} Open`;
         el.pauseToggleBtn.textContent = "Pause Queue";
     }
 
-    // Show Lock button only when backend auth is enabled
+    el.activeCountersValue.textContent = String(counters);
+    el.counterMinusBtn.disabled = counters <= 1;
+    el.counterPlusBtn.disabled = counters >= 10;
+    syncCounterSelect(counters);
+
     el.lockBtn.classList.toggle("hidden", !data.authRequired);
     el.authModeLabel.textContent = data.authRequired
         ? "Auth mode: Staff key enabled"
@@ -245,8 +320,11 @@ function renderSnapshot(data) {
     el.kpiSkipped.textContent = String(skipped);
     el.kpiCompleted.textContent = String(completed);
     el.kpiCompletedBreakdown.textContent = `${served} served · ${cancelled} cancelled`;
-    el.kpiBacklog.textContent = `${waiting * avg} min`;
-    el.kpiAvgTime.textContent = `${avg} min per person`;
+    const backlog = waiting > 0 ? Math.max(1, Math.ceil((waiting * avgMin) / counters)) : 0;
+    el.kpiBacklog.textContent = `${backlog} min`;
+    el.kpiAvgTime.textContent = data.estimateSource === "historical"
+        ? `${avgMin.toFixed(1)} min avg (${data.sampleCount} samples · ${counters} ctr)`
+        : `${avgMin.toFixed(1)} min baseline · ${counters} ctr`;
 
     // Call Next button label
     if (data.activeQueue.length > 0) {
@@ -347,16 +425,41 @@ function renderSnapshot(data) {
         const tdStatus = document.createElement("td");
         tdStatus.appendChild(createBadge(item.status));
 
+        const tdCounter = document.createElement("td");
+        tdCounter.textContent = item.status === "served" && item.counterId > 0
+            ? `Counter ${item.counterId}`
+            : "—";
+
         tr.appendChild(tdToken);
         tr.appendChild(tdStatus);
+        tr.appendChild(tdCounter);
         el.completedTableBody.appendChild(tr);
     });
 }
 
 /* ---------- API Operations ---------- */
+async function loadServices() {
+    try {
+        const response = await fetch("/api/services");
+        const data = await response.json();
+        if (response.ok && data.success && Array.isArray(data.services)) {
+            servicesCache = data.services;
+            if (!servicesCache.some((s) => s.code === selectedService)) {
+                saveSelectedService("general");
+            }
+            renderServicePills();
+        }
+    } catch {
+        // Handled by loadQueue connection state
+    }
+}
+
 async function loadQueue(silent = false) {
     try {
-        const response = await fetch("/api/queue", { headers: authHeaders() });
+        const response = await fetch(
+            "/api/queue?service=" + encodeURIComponent(selectedService),
+            { headers: authHeaders() }
+        );
         const data = await response.json();
         setConnectionState("online");
 
@@ -386,10 +489,11 @@ async function callNext() {
     if (isBusy) return;
     setBusy(true);
     try {
-        const response = await fetch("/api/call-next", {
-            method: "POST",
-            headers: authHeaders()
-        });
+        const counter = getSelectedCounter();
+        const response = await fetch(
+            `/api/call-next?service=${encodeURIComponent(selectedService)}&counter=${counter}`,
+            { method: "POST", headers: authHeaders() }
+        );
         const data = await response.json();
         setConnectionState("online");
 
@@ -401,9 +505,9 @@ async function callNext() {
         if (!response.ok || !data.success) {
             showToast("Could not call next", data.error || "No waiting tokens.", "error");
         } else {
-            showToast(`Now serving ${data.token}`, "Token marked as served.", "success");
+            showToast(`Now serving ${data.token}`, `Counter ${data.counterId}`, "success");
         }
-        await loadQueue(true);
+        await Promise.all([loadServices(), loadQueue(true)]);
     } catch (error) {
         console.error("Call Next Error:", error);
         setConnectionState("offline");
@@ -417,7 +521,11 @@ async function runTokenAction(action, token) {
     if (isBusy) return;
     setBusy(true);
     try {
-        const response = await fetch(`/api/${action}?token=${encodeURIComponent(token)}`, {
+        let url = `/api/${action}?token=${encodeURIComponent(token)}`;
+        if (action === "serve") {
+            url += `&counter=${getSelectedCounter()}`;
+        }
+        const response = await fetch(url, {
             method: "POST",
             headers: authHeaders()
         });
@@ -434,11 +542,11 @@ async function runTokenAction(action, token) {
         } else {
             const label = action === "serve" ? "Served" : (action === "skip" ? "Skipped" : "Cancelled");
             const type = action === "serve" ? "success" : "info";
-            showToast(`${token} — ${label}`, data.message || `Updated successfully.`, type);
+            showToast(`${token} — ${label}`, data.message || "Updated successfully.", type);
         }
 
         hideCancelConfirm();
-        await loadQueue(true);
+        await Promise.all([loadServices(), loadQueue(true)]);
     } catch (error) {
         console.error(`Action ${action} Error:`, error);
         setConnectionState("offline");
@@ -453,10 +561,10 @@ async function togglePause() {
     const action = lastSnapshot.paused ? "resume" : "pause";
     setBusy(true);
     try {
-        const response = await fetch(`/api/${action}`, {
-            method: "POST",
-            headers: authHeaders()
-        });
+        const response = await fetch(
+            `/api/${action}?service=${encodeURIComponent(selectedService)}`,
+            { method: "POST", headers: authHeaders() }
+        );
         const data = await response.json();
         setConnectionState("online");
 
@@ -469,14 +577,14 @@ async function togglePause() {
             showToast("Action failed", data.error || "Could not update queue state.", "error");
         } else {
             showToast(
-                data.paused ? "Queue Paused" : "Queue Resumed",
+                data.paused ? `${lastSnapshot.serviceName} Paused` : `${lastSnapshot.serviceName} Resumed`,
                 data.paused
-                    ? "New students cannot join until you resume."
-                    : "Students can join the queue again.",
+                    ? "New students cannot join this service until you resume."
+                    : "Students can join this service again.",
                 data.paused ? "info" : "success"
             );
         }
-        await loadQueue(true);
+        await Promise.all([loadServices(), loadQueue(true)]);
     } catch (error) {
         console.error("Pause Toggle Error:", error);
         setConnectionState("offline");
@@ -486,7 +594,41 @@ async function togglePause() {
     }
 }
 
-/* ---------- Inline cancel confirmation ---------- */
+async function updateCounters(delta) {
+    if (isBusy || !lastSnapshot) return;
+    const next = Math.max(1, Math.min(10, lastSnapshot.activeCounters + delta));
+    if (next === lastSnapshot.activeCounters) return;
+
+    setBusy(true);
+    try {
+        const response = await fetch(
+            `/api/service/counters?service=${encodeURIComponent(selectedService)}&counters=${next}`,
+            { method: "POST", headers: authHeaders() }
+        );
+        const data = await response.json();
+        setConnectionState("online");
+
+        if (response.status === 401) {
+            showAuthGate("Staff authorization required.");
+            return;
+        }
+
+        if (!response.ok || !data.success) {
+            showToast("Update failed", data.error || "Could not update active counters.", "error");
+        } else {
+            showToast("Counters updated", `${lastSnapshot.serviceName} now has ${next} active counter${next === 1 ? "" : "s"}.`, "success");
+        }
+        await Promise.all([loadServices(), loadQueue(true)]);
+    } catch (error) {
+        console.error("Update Counters Error:", error);
+        setConnectionState("offline");
+        showToast("Connection error", "Unable to reach the QueueLess server.", "error");
+    } finally {
+        setBusy(false);
+    }
+}
+
+/* ---------- Cancel confirm & tabs ---------- */
 function requestCancelConfirm(token) {
     pendingCancelToken = token;
     el.staffCancelToken.textContent = token;
@@ -498,7 +640,6 @@ function hideCancelConfirm() {
     el.staffCancelBanner.classList.add("hidden");
 }
 
-/* ---------- Tab switching ---------- */
 function switchTab(targetTab) {
     el.tabButtons.forEach((btn) => {
         const isActive = btn.dataset.tab === targetTab;
@@ -511,7 +652,7 @@ function switchTab(targetTab) {
     el.panelCompleted.classList.toggle("hidden", targetTab !== "completed");
 }
 
-/* ---------- Bind events ---------- */
+/* ---------- Events ---------- */
 function bindEvents() {
     el.authForm.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -527,6 +668,7 @@ function bindEvents() {
         el.unlockBtn.disabled = false;
         if (ok) {
             el.staffKeyInput.value = "";
+            loadServices();
             showToast("Unlocked", "Staff operations console ready.", "success");
         }
     });
@@ -539,7 +681,12 @@ function bindEvents() {
 
     el.callNextBtn.addEventListener("click", callNext);
     el.pauseToggleBtn.addEventListener("click", togglePause);
-    el.refreshBtn.addEventListener("click", () => loadQueue(false));
+    el.refreshBtn.addEventListener("click", () => {
+        loadServices();
+        loadQueue(false);
+    });
+    el.counterMinusBtn.addEventListener("click", () => updateCounters(-1));
+    el.counterPlusBtn.addEventListener("click", () => updateCounters(1));
 
     el.tabButtons.forEach((btn) => {
         btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -559,6 +706,7 @@ function startFallbackPolling() {
     if (fallbackPollTimer !== null) return;
     fallbackPollTimer = window.setInterval(() => {
         if (document.hidden || !isUnlocked || isBusy) return;
+        loadServices();
         loadQueue(true);
     }, 6000);
 }
@@ -608,7 +756,10 @@ function connectLiveUpdates() {
         try {
             const msg = JSON.parse(event.data);
             if (msg.type === "queue_updated" && isUnlocked && !isBusy) {
-                loadQueue(true);
+                loadServices();
+                if (!msg.service || msg.service === selectedService) {
+                    loadQueue(true);
+                }
             }
         } catch {
             // Ignore malformed socket frames
@@ -628,5 +779,6 @@ function connectLiveUpdates() {
 }
 
 bindEvents();
+loadServices();
 loadQueue(true);
 connectLiveUpdates();
