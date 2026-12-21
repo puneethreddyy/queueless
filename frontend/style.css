@@ -1425,6 +1425,138 @@ h1, h2, h3 {
     }
 }
 
+/* Verification row, My Tokens, Auth Modal & Print View */
+.verify-ticket-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    margin-bottom: 18px;
+    border-radius: var(--radius-sm);
+    background: rgba(139, 92, 246, 0.09);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+}
+
+.verify-kicker {
+    display: block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--violet-light);
+}
+
+.verify-code {
+    font-family: var(--font-mono);
+    font-size: 1.05rem;
+    letter-spacing: 0.12em;
+    color: var(--text-primary);
+}
+
+.verify-row-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.my-tokens-box {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(183, 255, 74, 0.05);
+    border: 1px solid rgba(183, 255, 74, 0.2);
+}
+
+.my-tokens-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.my-tok-chip {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--lime);
+    cursor: pointer;
+}
+
+.my-tok-chip:hover {
+    border-color: var(--lime);
+}
+
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(5, 6, 10, 0.76);
+    backdrop-filter: blur(8px);
+    display: grid;
+    place-items: center;
+    padding: 20px;
+}
+
+.modal-card {
+    width: 100%;
+    max-width: 420px;
+    border-color: var(--border-strong);
+}
+
+.modal-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 18px;
+}
+
+.modal-tab {
+    padding: 9px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.modal-tab.active {
+    background: var(--lime-soft);
+    border-color: rgba(183, 255, 74, 0.4);
+    color: var(--lime);
+}
+
+@media print {
+    body * {
+        visibility: hidden;
+    }
+
+    #activeTokenCard,
+    #activeTokenCard * {
+        visibility: visible;
+    }
+
+    #activeTokenCard {
+        position: fixed;
+        inset: 24px;
+        background: #ffffff !important;
+        color: #111111 !important;
+        border: 2px solid #111111 !important;
+        box-shadow: none !important;
+    }
+
+    .panel-actions,
+    .verify-row-actions,
+    .icon-btn {
+        display: none !important;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     html {
         scroll-behavior: auto;

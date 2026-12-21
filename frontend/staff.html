@@ -8,8 +8,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=5">
-    <link rel="stylesheet" href="staff.css?v=5">
+    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="staff.css?v=6">
 </head>
 <body>
     <div class="ambient-bg" aria-hidden="true">
@@ -28,6 +28,7 @@
 
         <div class="nav-actions">
             <span class="queue-state-pill state-open" id="queueStatePill">Open</span>
+            <a href="admin.html" class="btn btn-ghost btn-sm">Analytics</a>
             <a href="index.html" class="btn btn-secondary btn-sm">Student View</a>
             <button type="button" class="btn btn-ghost btn-sm hidden" id="lockBtn">Lock</button>
         </div>
@@ -135,6 +136,19 @@
                 <span id="authModeLabel">Auth mode: Local dev</span>
             </section>
 
+            <!-- Ticket Signature Verification Panel -->
+            <section class="card verify-bar">
+                <form id="verifyForm" class="verify-form" novalidate>
+                    <div class="verify-inputs">
+                        <strong>Verify Ticket</strong>
+                        <input type="text" id="verifyTokenInput" class="input-field input-compact mono-input" placeholder="Token (e.g. CN001)" maxlength="16">
+                        <input type="text" id="verifySigInput" class="input-field input-compact mono-input" placeholder="8-char code" maxlength="16">
+                        <button type="submit" class="btn btn-violet btn-sm">Verify</button>
+                    </div>
+                    <span class="verify-result" id="verifyResult" role="status"></span>
+                </form>
+            </section>
+
             <!-- Tabs & Tables -->
             <section class="card ops-card">
                 <div class="tabs-header">
@@ -235,6 +249,6 @@
 
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="staff.js?v=5"></script>
+    <script src="staff.js?v=6"></script>
 </body>
 </html>

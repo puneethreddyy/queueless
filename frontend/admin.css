@@ -1,0 +1,173 @@
+/* ==========================================================
+   QueueLess — Admin & Analytics Styles
+   ========================================================== */
+
+.accent-coral {
+    color: var(--coral);
+}
+
+.analytics-section {
+    margin-bottom: 22px;
+}
+
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border-subtle);
+}
+
+.service-breakdown-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px;
+}
+
+.breakdown-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 16px;
+}
+
+.breakdown-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.breakdown-head strong {
+    font-family: var(--font-display);
+    font-size: 0.98rem;
+}
+
+.breakdown-stats {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.breakdown-stats span strong {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 1rem;
+    color: var(--text-primary);
+}
+
+.breakdown-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* Pure CSS Hourly Bar Chart */
+.chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.legend-item i {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+}
+
+.dot-lime { background: var(--lime); }
+.dot-violet { background: var(--violet-light); }
+
+.hourly-chart {
+    display: grid;
+    grid-template-columns: repeat(24, minmax(18px, 1fr));
+    gap: 4px;
+    align-items: end;
+    height: 180px;
+    padding-top: 14px;
+    overflow-x: auto;
+}
+
+.hour-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100%;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.bar-pair {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    width: 100%;
+    height: 140px;
+    justify-content: center;
+}
+
+.bar {
+    width: 7px;
+    border-radius: 4px 4px 0 0;
+    min-height: 2px;
+    transition: height 0.35s ease;
+}
+
+.bar-join { background: var(--lime); }
+.bar-serve { background: var(--violet-light); }
+
+.hour-label {
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    color: var(--text-muted);
+}
+
+.audit-pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+}
+
+.audit-pill.warn {
+    background: var(--coral-soft);
+    color: var(--coral);
+}
+
+.audit-pill.ok {
+    background: var(--lime-soft);
+    color: var(--lime);
+}
+
+.audit-pill.info {
+    background: var(--violet-soft);
+    color: var(--violet-light);
+}

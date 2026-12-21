@@ -61,7 +61,12 @@ const el = {
 
     staffConnIndicator: document.getElementById("staffConnIndicator"),
     staffConnText: document.getElementById("staffConnText"),
-    toastContainer: document.getElementById("toastContainer")
+    toastContainer: document.getElementById("toastContainer"),
+
+    verifyForm: document.getElementById("verifyForm"),
+    verifyTokenInput: document.getElementById("verifyTokenInput"),
+    verifySigInput: document.getElementById("verifySigInput"),
+    verifyResult: document.getElementById("verifyResult")
 };
 
 let servicesCache = [];
@@ -699,6 +704,44 @@ function bindEvents() {
     });
 
     el.staffDismissCancelBtn.addEventListener("click", hideCancelConfirm);
+
+    if (el.verifyForm) {
+        el.verifyForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            verifyTicket(el.verifyTokenInput.value, el.verifySigInput.value);
+        });
+    }
+}
+
+async function verifyTicket(rawToken, rawSig) {
+    const token = String(rawToken || "").trim().toUpperCase();
+    const sig = String(rawSig || "").trim().toUpperCase();
+    el.verifyResult.classList.remove("valid", "invalid");
+
+    if (!token || !sig) {
+        el.verifyResult.textContent = "Enter both token and 8-char code.";
+        el.verifyResult.classList.add("invalid");
+        return;
+    }
+
+    try {
+        const resp = await fetch(
+            `/api/verify?token=${encodeURIComponent(token)}&sig=${encodeURIComponent(sig)}`
+        );
+        const data = await resp.json();
+        if (resp.ok && data.success && data.valid) {
+            el.verifyResult.textContent = `VERIFIED — ${data.token} (${data.serviceName}) · Status: ${data.status.toUpperCase()}`;
+            el.verifyResult.classList.add("valid");
+            showToast("Ticket Verified", `${data.token} signature matches.`, "success");
+        } else {
+            el.verifyResult.textContent = "INVALID — Signature mismatch or token not found.";
+            el.verifyResult.classList.add("invalid");
+            showToast("Verification Failed", "Do not accept a tampered ticket.", "error");
+        }
+    } catch {
+        el.verifyResult.textContent = "Server error while verifying.";
+        el.verifyResult.classList.add("invalid");
+    }
 }
 
 /* ---------- Real-time WebSocket + polling fallback ---------- */
@@ -782,3 +825,13 @@ bindEvents();
 loadServices();
 loadQueue(true);
 connectLiveUpdates();
+
+/* Auto-verify when opened from a student's verification link */
+const urlParams = new URLSearchParams(window.location.search);
+const qVerify = urlParams.get("verify");
+const qSig = urlParams.get("sig");
+if (qVerify && qSig && el.verifyTokenInput && el.verifySigInput) {
+    el.verifyTokenInput.value = qVerify;
+    el.verifySigInput.value = qSig;
+    verifyTicket(qVerify, qSig);
+}

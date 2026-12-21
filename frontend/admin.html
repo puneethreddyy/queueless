@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QueueLess Admin | Analytics &amp; Audit Logs</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="staff.css?v=6">
+    <link rel="stylesheet" href="admin.css?v=6">
+</head>
+<body>
+    <div class="ambient-bg" aria-hidden="true">
+        <div class="glow glow-violet"></div>
+        <div class="glow glow-lime"></div>
+        <div class="grid-overlay"></div>
+    </div>
+
+    <header class="navbar">
+        <a href="index.html" class="logo">
+            <span class="logo-mark" aria-hidden="true">Q</span>
+            <span class="logo-text">Queue<span>Less</span></span>
+            <span class="staff-chip">Analytics</span>
+        </a>
+
+        <div class="nav-actions">
+            <a href="staff.html" class="btn btn-secondary btn-sm">Staff Panel</a>
+            <a href="index.html" class="btn btn-ghost btn-sm">Student View</a>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="adminLockBtn">Sign Out / Lock</button>
+        </div>
+    </header>
+
+    <main class="staff-main">
+        <!-- Auth Gate -->
+        <section class="auth-gate hidden" id="adminAuthGate">
+            <div class="card auth-card">
+                <span class="card-kicker">Protected Analytics</span>
+                <h1>Admin / Staff Access</h1>
+                <p>Sign in with a staff account or enter the server's <code>QUEUELESS_STAFF_KEY</code> to view daily analytics and audit logs.</p>
+
+                <form id="adminLoginForm" novalidate>
+                    <div class="field-group">
+                        <label for="adminEmailInput">Staff Email (optional)</label>
+                        <input type="email" id="adminEmailInput" class="input-field" placeholder="admin@college.edu" autocomplete="email">
+                    </div>
+                    <div class="field-group">
+                        <label for="adminPasswordInput">Password</label>
+                        <input type="password" id="adminPasswordInput" class="input-field" placeholder="Staff password" autocomplete="current-password">
+                    </div>
+                    <button type="submit" class="btn btn-violet btn-block">Sign In as Staff</button>
+                </form>
+
+                <div class="auth-divider"><span>OR</span></div>
+
+                <form id="adminKeyForm" novalidate>
+                    <div class="field-group">
+                        <label for="adminKeyInput">Staff Access Key</label>
+                        <input type="password" id="adminKeyInput" class="input-field" placeholder="QUEUELESS_STAFF_KEY">
+                    </div>
+                    <p class="field-hint" id="adminAuthError" role="alert"></p>
+                    <button type="submit" class="btn btn-primary btn-block">Unlock with Key</button>
+                </form>
+            </div>
+        </section>
+
+        <!-- Main Analytics Content -->
+        <div id="adminContent">
+            <section class="staff-hero">
+                <div>
+                    <span class="section-tag">ADMIN &amp; ANALYTICS</span>
+                    <h1>Queue Insights &amp; Audit Trail</h1>
+                    <p class="staff-subtitle">Real-time operational metrics calculated directly from SQLite timestamps, plus a live security and action audit log.</p>
+                </div>
+                <div class="staff-primary-actions">
+                    <button type="button" class="btn btn-secondary btn-lg" id="adminRefreshBtn">Refresh Data</button>
+                </div>
+            </section>
+
+            <section class="kpi-grid" aria-label="Summary KPIs">
+                <article class="kpi-card">
+                    <span class="kpi-label">Waiting Now</span>
+                    <strong class="kpi-value accent-lime" id="anWaiting">0</strong>
+                    <span class="kpi-sub">Across all 5 queues</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Joined Today</span>
+                    <strong class="kpi-value" id="anJoinedToday">0</strong>
+                    <span class="kpi-sub">Since local midnight</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Served Today</span>
+                    <strong class="kpi-value accent-violet" id="anServedToday">0</strong>
+                    <span class="kpi-sub">Completed today</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">Cancelled Today</span>
+                    <strong class="kpi-value accent-coral" id="anCancelledToday">0</strong>
+                    <span class="kpi-sub">Released spots</span>
+                </article>
+                <article class="kpi-card">
+                    <span class="kpi-label">All-Time Served</span>
+                    <strong class="kpi-value" id="anTotalServed">0</strong>
+                    <span class="kpi-sub" id="anAllTimeSub">0 cancelled · 0 skipped</span>
+                </article>
+            </section>
+
+            <section class="card analytics-section">
+                <div class="card-head">
+                    <div>
+                        <span class="card-kicker">Per Service</span>
+                        <h3>Queue Breakdown</h3>
+                    </div>
+                    <span class="pill pill-violet" id="anUpdatedAt">Synced —</span>
+                </div>
+                <div class="service-breakdown-grid" id="anServicesGrid"></div>
+            </section>
+
+            <section class="card analytics-section">
+                <div class="card-head">
+                    <div>
+                        <span class="card-kicker">Today (Local Time)</span>
+                        <h3>Hourly Activity</h3>
+                    </div>
+                    <div class="chart-legend">
+                        <span class="legend-item"><i class="dot-lime"></i>Joins</span>
+                        <span class="legend-item"><i class="dot-violet"></i>Serves</span>
+                    </div>
+                </div>
+                <div class="hourly-chart" id="hourlyChart" role="img" aria-label="Hourly joins and serves bar chart"></div>
+            </section>
+
+            <section class="card analytics-section">
+                <div class="card-head">
+                    <div>
+                        <span class="card-kicker">Security &amp; Operations</span>
+                        <h3>Audit Log (Latest 50)</h3>
+                    </div>
+                    <select id="auditFilterSelect" class="input-field input-compact" aria-label="Filter audit logs by action">
+                        <option value="all">All actions</option>
+                        <option value="join">join</option>
+                        <option value="call_next">call_next</option>
+                        <option value="serve">serve</option>
+                        <option value="skip">skip</option>
+                        <option value="cancel">cancel</option>
+                        <option value="pause">pause</option>
+                        <option value="resume">resume</option>
+                        <option value="counters_updated">counters_updated</option>
+                        <option value="register">register</option>
+                        <option value="login">login</option>
+                        <option value="logout">logout</option>
+                        <option value="auth_failed">auth_failed</option>
+                        <option value="verify_failed">verify_failed</option>
+                    </select>
+                </div>
+
+                <div class="table-wrap">
+                    <table class="ops-table">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Action</th>
+                                <th>Actor</th>
+                                <th>Service</th>
+                                <th>Token</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="auditTableBody"></tbody>
+                    </table>
+                </div>
+                <div class="table-empty hidden" id="auditEmpty">
+                    No audit log entries match this filter yet.
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <footer class="footer">
+        <div class="footer-bottom" style="margin-top: 0; padding-top: 0; border-top: none;">
+            <p>&copy; 2026 QueueLess Analytics. Powered by SQLite timestamps and audit logs.</p>
+            <p class="connection-indicator" id="adminConnIndicator">
+                <span class="conn-dot" aria-hidden="true"></span>
+                <span id="adminConnText">Ready</span>
+            </p>
+        </div>
+    </footer>
+
+    <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+    <script src="admin.js?v=6"></script>
+</body>
+</html>

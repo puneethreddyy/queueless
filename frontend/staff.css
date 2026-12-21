@@ -299,6 +299,35 @@
     color: var(--text-secondary);
 }
 
+/* Ticket Verification Bar */
+.verify-bar {
+    padding: 14px 18px;
+    margin-bottom: 18px;
+}
+
+.verify-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.verify-inputs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.verify-result {
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.verify-result.valid { color: var(--lime); }
+.verify-result.invalid { color: var(--coral); }
+
 /* Operations Card & Tabs */
 .ops-card {
     padding: 20px;

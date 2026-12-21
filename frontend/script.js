@@ -70,11 +70,36 @@ const elements = {
     /* Connection indicator + toasts */
     connectionIndicator: document.getElementById("connectionIndicator"),
     connectionText: document.getElementById("connectionText"),
-    toastContainer: document.getElementById("toastContainer")
+    toastContainer: document.getElementById("toastContainer"),
+
+    /* Auth + Ticket Verify + Print */
+    authOpenBtn: document.getElementById("authOpenBtn"),
+    authLogoutBtn: document.getElementById("authLogoutBtn"),
+    authModal: document.getElementById("authModal"),
+    authModalTitle: document.getElementById("authModalTitle"),
+    authCloseBtn: document.getElementById("authCloseBtn"),
+    tabLoginBtn: document.getElementById("tabLoginBtn"),
+    tabRegisterBtn: document.getElementById("tabRegisterBtn"),
+    authModalForm: document.getElementById("authModalForm"),
+    authNameGroup: document.getElementById("authNameGroup"),
+    authNameInput: document.getElementById("authNameInput"),
+    authEmailInput: document.getElementById("authEmailInput"),
+    authPasswordInput: document.getElementById("authPasswordInput"),
+    authModalError: document.getElementById("authModalError"),
+    authSubmitBtn: document.getElementById("authSubmitBtn"),
+    myTokensBox: document.getElementById("myTokensBox"),
+    currentUserName: document.getElementById("currentUserName"),
+    myTokensList: document.getElementById("myTokensList"),
+    verifyTicketRow: document.getElementById("verifyTicketRow"),
+    panelVerifyCode: document.getElementById("panelVerifyCode"),
+    panelVerifyLink: document.getElementById("panelVerifyLink"),
+    printTicketBtn: document.getElementById("printTicketBtn")
 };
 
 let servicesCache = [];
 let currentTokenData = null;
+let currentUser = null;
+let authMode = "login";
 let isBusy = false;
 let liveSocket = null;
 let wsReconnectDelay = 2000;
@@ -454,6 +479,14 @@ function renderTokenData(data, initialAhead) {
     elements.lastCheckedText.textContent = formatTimeNow();
     elements.cancelTokenBtn.disabled = !(isWaiting || data.status === "skipped");
 
+    if (data.verifyCode) {
+        elements.panelVerifyCode.textContent = data.verifyCode;
+        elements.panelVerifyLink.href = data.verifyUrl || `/staff.html?verify=${encodeURIComponent(data.token)}&sig=${encodeURIComponent(data.verifyCode)}`;
+        elements.verifyTicketRow.classList.remove("hidden");
+    } else {
+        elements.verifyTicketRow.classList.add("hidden");
+    }
+
     // Mirror active token into Hero ticket card
     elements.heroCardLabel.textContent = serviceName.toUpperCase();
     elements.heroCardToken.textContent = data.token;
@@ -518,6 +551,7 @@ async function joinQueue(scrollToDashboard = false) {
         const initialAhead = saveTokenMeta(data.token, data.peopleAhead);
         renderTokenData(data, initialAhead);
         loadServices();
+        if (currentUser) loadCurrentUser();
 
         showToast(
             `Token ${data.token} generated!`,
@@ -653,6 +687,7 @@ async function cancelActiveToken() {
             estimatedWait: 0
         }, null);
         loadServices();
+        if (currentUser) loadCurrentUser();
 
         showToast(`Token ${data.token} cancelled`, "Your spot has been released for the next person.", "info");
     } catch (error) {
@@ -734,6 +769,131 @@ function bindEvents() {
         resetHeroPreview();
         showToast("Cleared", "Saved token removed from this browser.", "info");
     });
+
+    if (elements.printTicketBtn) {
+        elements.printTicketBtn.addEventListener("click", () => window.print());
+    }
+
+    elements.authOpenBtn.addEventListener("click", () => openAuthModal("login"));
+    elements.authCloseBtn.addEventListener("click", closeAuthModal);
+    elements.authModal.addEventListener("click", (e) => {
+        if (e.target === elements.authModal) closeAuthModal();
+    });
+    elements.tabLoginBtn.addEventListener("click", () => setAuthMode("login"));
+    elements.tabRegisterBtn.addEventListener("click", () => setAuthMode("register"));
+    elements.authModalForm.addEventListener("submit", submitAuthForm);
+    elements.authLogoutBtn.addEventListener("click", logoutUser);
+}
+
+/* ---------- Auth & My Tokens ---------- */
+function setAuthMode(mode) {
+    authMode = mode;
+    const isReg = mode === "register";
+    elements.tabLoginBtn.classList.toggle("active", !isReg);
+    elements.tabRegisterBtn.classList.toggle("active", isReg);
+    elements.authNameGroup.classList.toggle("hidden", !isReg);
+    elements.authModalTitle.textContent = isReg ? "Create Student Account" : "Sign In";
+    elements.authSubmitBtn.textContent = isReg ? "Create Account" : "Sign In";
+    elements.authModalError.textContent = "";
+    elements.authModalError.classList.remove("error");
+}
+
+function openAuthModal(mode = "login") {
+    setAuthMode(mode);
+    elements.authModal.classList.remove("hidden");
+}
+
+function closeAuthModal() {
+    elements.authModal.classList.add("hidden");
+    elements.authPasswordInput.value = "";
+}
+
+async function loadCurrentUser() {
+    try {
+        const resp = await fetch("/api/auth/me");
+        if (!resp.ok) {
+            currentUser = null;
+            elements.authOpenBtn.textContent = "Sign In";
+            elements.authOpenBtn.classList.remove("hidden");
+            elements.authLogoutBtn.classList.add("hidden");
+            elements.myTokensBox.classList.add("hidden");
+            return;
+        }
+        const data = await resp.json();
+        if (!data.success || !data.user) return;
+
+        currentUser = data.user;
+        elements.authOpenBtn.classList.add("hidden");
+        elements.authLogoutBtn.classList.remove("hidden");
+        elements.currentUserName.textContent = data.user.name;
+        elements.myTokensBox.classList.remove("hidden");
+
+        clearElement(elements.myTokensList);
+        if (Array.isArray(data.myTokens) && data.myTokens.length > 0) {
+            data.myTokens.forEach((tok) => {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "my-tok-chip";
+                chip.textContent = `${tok.token} (${tok.status})`;
+                chip.addEventListener("click", () => checkQueue(tok.token, { silent: false, source: "check" }));
+                elements.myTokensList.appendChild(chip);
+            });
+        } else {
+            const none = document.createElement("span");
+            none.className = "field-hint";
+            none.textContent = "No tokens joined under this account yet.";
+            elements.myTokensList.appendChild(none);
+        }
+    } catch {
+        // Ignore network errors silently during boot
+    }
+}
+
+async function submitAuthForm(event) {
+    event.preventDefault();
+    const isReg = authMode === "register";
+    const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
+    const payload = isReg
+        ? {
+            name: elements.authNameInput.value.trim(),
+            email: elements.authEmailInput.value.trim(),
+            password: elements.authPasswordInput.value
+        }
+        : {
+            email: elements.authEmailInput.value.trim(),
+            password: elements.authPasswordInput.value
+        };
+
+    elements.authSubmitBtn.disabled = true;
+    elements.authModalError.textContent = "";
+    try {
+        const resp = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+            elements.authModalError.textContent = data.error || "Authentication failed.";
+            elements.authModalError.classList.add("error");
+            return;
+        }
+        closeAuthModal();
+        showToast(isReg ? "Account created!" : "Welcome back!", `Signed in as ${data.user.name}.`, "success");
+        await loadCurrentUser();
+    } catch {
+        elements.authModalError.textContent = "Unable to connect to QueueLess server.";
+        elements.authModalError.classList.add("error");
+    } finally {
+        elements.authSubmitBtn.disabled = false;
+    }
+}
+
+async function logoutUser() {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    currentUser = null;
+    await loadCurrentUser();
+    showToast("Signed out", "Your session has ended.", "info");
 }
 
 /* ---------- Real-time WebSocket + polling fallback ---------- */
@@ -821,6 +981,7 @@ function connectLiveUpdates() {
 function init() {
     bindEvents();
     loadServices();
+    loadCurrentUser();
 
     const saved = loadSavedMeta();
     if (saved) {
