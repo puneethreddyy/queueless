@@ -275,6 +275,58 @@
     font-weight: 700;
 }
 
+/* Two Side-by-Side Portal Columns */
+.portal-columns {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 20px;
+    align-items: stretch;
+}
+
+.portal-col-card {
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+}
+
+.portal-col-student {
+    border-color: rgba(183, 255, 74, 0.42);
+    background: linear-gradient(160deg, rgba(183, 255, 74, 0.08) 0%, var(--bg-surface) 56%);
+}
+
+.portal-col-staff {
+    border-color: rgba(167, 139, 250, 0.45);
+    background: linear-gradient(160deg, rgba(139, 92, 246, 0.1) 0%, var(--bg-surface) 56%);
+}
+
+.portal-col-title {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.portal-col-title h2 {
+    font-size: 1.45rem;
+}
+
+.portal-staff-form {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+}
+
+.portal-col-footer {
+    margin-top: auto;
+    padding-top: 12px;
+}
+
+@media (min-width: 780px) {
+    .portal-columns {
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+    }
+}
+
 .portal-footer {
     text-align: center;
     padding: 24px 5% 32px;

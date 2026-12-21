@@ -66,7 +66,8 @@ const el = {
     verifyForm: document.getElementById("verifyForm"),
     verifyTokenInput: document.getElementById("verifyTokenInput"),
     verifySigInput: document.getElementById("verifySigInput"),
-    verifyResult: document.getElementById("verifyResult")
+    verifyResult: document.getElementById("verifyResult"),
+    genericOpsCard: document.getElementById("genericOpsCard")
 };
 
 let servicesCache = [];
@@ -289,6 +290,14 @@ function renderSnapshot(data) {
     lastSnapshot = data;
     showDashboard();
 
+    const isCanteen = data.service === "canteen";
+    if (typeof window.setCanteenIntelVisible === "function") {
+        window.setCanteenIntelVisible(isCanteen);
+    }
+    if (el.genericOpsCard) {
+        el.genericOpsCard.classList.toggle("hidden", isCanteen);
+    }
+
     const waiting = data.counts.waiting || 0;
     const served = data.counts.served || 0;
     const cancelled = data.counts.cancelled || 0;
@@ -468,8 +477,13 @@ async function loadQueue(silent = false) {
         const data = await response.json();
         setConnectionState("online");
 
-        if (response.status === 401) {
-            showAuthGate(getStaffKey() ? "Invalid staff key. Please try again." : "");
+        if (response.status === 401 || response.status === 403) {
+            if (typeof window.setCanteenIntelVisible === "function") {
+                window.setCanteenIntelVisible(false);
+            }
+            showAuthGate(response.status === 403
+                ? "Staff account required. Please sign in on the Staff tab."
+                : (getStaffKey() ? "Invalid staff key. Please try again." : ""));
             return false;
         }
 
@@ -492,6 +506,11 @@ async function loadQueue(silent = false) {
 
 async function callNext() {
     if (isBusy) return;
+    if (selectedService === "canteen" && typeof window.callNextCanteenOrder === "function") {
+        await window.callNextCanteenOrder();
+        await Promise.all([loadServices(), loadQueue(true)]);
+        return;
+    }
     setBusy(true);
     try {
         const counter = getSelectedCounter();

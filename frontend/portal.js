@@ -1,19 +1,12 @@
 /* ==========================================================
-   QueueLess — Guest Student + Single Staff Admin Portal Logic
+   QueueLess — Two-Column Student (Guest) + Staff Login Portal
    ========================================================== */
 
 const STAFF_KEY_STORAGE = "queueless_staff_key_v1";
 
 const el = {
     serverStatus: document.getElementById("portalServerStatus"),
-
-    selectStudentBtn: document.getElementById("selectStudentBtn"),
-    selectStaffBtn: document.getElementById("selectStaffBtn"),
-    studentPanel: document.getElementById("studentPanel"),
     staffPanel: document.getElementById("staffPanel"),
-
-    continueGuestBtn: document.getElementById("continueGuestBtn"),
-
     staffModeTabs: document.getElementById("staffModeTabs"),
     staffTabAccount: document.getElementById("staffTabAccount"),
     staffTabKey: document.getElementById("staffTabKey"),
@@ -32,22 +25,6 @@ const el = {
 function setError(node, message) {
     node.textContent = message || "";
     node.classList.toggle("error", Boolean(message));
-}
-
-function selectRole(role) {
-    const isStudent = role === "student";
-    el.selectStudentBtn.classList.toggle("active", isStudent);
-    el.selectStaffBtn.classList.toggle("active", !isStudent);
-    el.selectStudentBtn.setAttribute("aria-pressed", String(isStudent));
-    el.selectStaffBtn.setAttribute("aria-pressed", String(!isStudent));
-
-    el.selectStudentBtn.querySelector(".role-select-badge").textContent = isStudent ? "Selected" : "Select";
-    el.selectStaffBtn.querySelector(".role-select-badge").textContent = !isStudent ? "Selected" : "Select";
-
-    el.studentPanel.classList.toggle("hidden", !isStudent);
-    el.staffPanel.classList.toggle("hidden", isStudent);
-    setError(el.staffAccountError, "");
-    setError(el.staffKeyError, "");
 }
 
 function setStaffMode(mode) {
@@ -78,7 +55,7 @@ async function bootstrapPortal() {
         return;
     }
 
-    // If the single staff admin is already signed in, go straight to Staff Console
+    // If the single staff admin is already signed in, jump straight to Staff Console
     try {
         const meResp = await fetch("/api/auth/me");
         if (meResp.ok) {
@@ -158,13 +135,12 @@ el.staffKeyForm.addEventListener("submit", async (e) => {
     }
 });
 
-el.selectStudentBtn.addEventListener("click", () => selectRole("student"));
-el.selectStaffBtn.addEventListener("click", () => selectRole("staff"));
 el.staffTabAccount.addEventListener("click", () => setStaffMode("account"));
 el.staffTabKey.addEventListener("click", () => setStaffMode("key"));
 
-if (new URLSearchParams(window.location.search).get("role") === "staff") {
-    selectRole("staff");
+if (new URLSearchParams(window.location.search).get("role") === "staff" && el.staffEmail) {
+    el.staffPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.staffEmail.focus();
 }
 
 bootstrapPortal();

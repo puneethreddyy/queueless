@@ -1,0 +1,143 @@
+/* ==========================================================
+   QueueLess — Simple Canteen Live Orders Styles (Staff Only)
+   ========================================================== */
+
+.canteen-intel-section {
+    margin-top: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.ci-card {
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.ci-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.ci-head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ci-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 10px;
+}
+
+.ci-kpi {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+    text-align: center;
+}
+
+.ci-kpi span {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.ci-kpi strong {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+}
+
+.ci-notice {
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+    font-size: 0.84rem;
+    font-weight: 500;
+    border: 1px solid var(--border-subtle);
+}
+
+.ci-notice.is-error {
+    background: rgba(255, 107, 107, 0.12);
+    border-color: rgba(255, 107, 107, 0.45);
+    color: var(--coral);
+}
+
+.ci-notice.is-ok {
+    background: var(--lime-soft);
+    border-color: rgba(183, 255, 74, 0.4);
+    color: var(--lime);
+}
+
+.ci-eta {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: rgba(183, 255, 74, 0.08);
+    border: 1px solid rgba(183, 255, 74, 0.25);
+    color: var(--lime);
+    font-weight: 700;
+    font-size: 0.88rem;
+}
+
+.ci-ready-txt {
+    color: #38bdf8;
+    font-weight: 700;
+    font-size: 0.86rem;
+}
+
+.ci-delayed {
+    color: var(--coral);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.ci-menu-details {
+    margin-top: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.ci-menu-details summary {
+    cursor: pointer;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    font-weight: 600;
+    user-select: none;
+}
+
+.ci-menu-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.ci-menu-chip {
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--border-subtle);
+    transition: var(--transition);
+}
+
+.ci-menu-chip.is-on {
+    background: var(--lime-soft);
+    border-color: rgba(183, 255, 74, 0.4);
+    color: var(--lime);
+}
+
+.ci-menu-chip.is-off {
+    background: rgba(255, 107, 107, 0.12);
+    border-color: rgba(255, 107, 107, 0.4);
+    color: var(--coral);
+}

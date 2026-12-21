@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=8">
+    <link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
     <!-- Subtle ambient glow background -->
@@ -167,6 +167,22 @@
                             <p class="field-hint" id="serviceHint">Select any campus queue to see active counters and wait estimate.</p>
                         </div>
 
+                        <!-- Controlled Canteen Food Menu (ONLY shown when Campus Canteen is selected) -->
+                        <div class="canteen-menu-wrap hidden" id="canteenMenuWrap">
+                            <div class="menu-grid" id="canteenMenuGrid"></div>
+
+                            <div class="order-summary-box" id="canteenOrderSummary">
+                                <div class="order-summary-head">
+                                    <strong>Your Order</strong>
+                                    <span id="canteenTotalPrice">₹0</span>
+                                </div>
+                                <p class="field-hint" id="canteenSummaryText">Select one or more available food items above.</p>
+                                <button type="button" class="btn btn-primary btn-block" id="confirmCanteenOrderBtn" disabled>
+                                    Confirm Order &amp; Get Token
+                                </button>
+                            </div>
+                        </div>
+
                         <button type="button" class="btn btn-primary btn-block" id="joinQueueBtn">
                             <span class="btn-label">Generate Queue Token</span>
                         </button>
@@ -237,6 +253,15 @@
                         </div>
 
                         <p class="panel-message" id="panelMessage">Your spot in the queue is active.</p>
+
+                        <!-- Canteen Order Summary (only shown for CN orders with menu items) -->
+                        <div class="student-order-box hidden" id="studentOrderBox">
+                            <div class="student-order-meta">
+                                <span class="pill pill-violet">Order Items</span>
+                                <strong id="orderTotalBadge">₹0</strong>
+                            </div>
+                            <ul class="student-order-items" id="studentOrderItems"></ul>
+                        </div>
 
                         <div class="stats-grid">
                             <div class="stat-box">
@@ -418,6 +443,6 @@
     <!-- Toast Notification Stack -->
     <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="script.js?v=9"></script>
+    <script src="script.js?v=13"></script>
 </body>
 </html>
