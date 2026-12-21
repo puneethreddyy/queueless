@@ -19,10 +19,38 @@ CREATE TABLE IF NOT EXISTS students (
     service_seq INTEGER NOT NULL DEFAULT 0,
     joined_at INTEGER NOT NULL DEFAULT 0,
     served_at INTEGER NOT NULL DEFAULT 0,
-    counter_id INTEGER NOT NULL DEFAULT 0
+    counter_id INTEGER NOT NULL DEFAULT 0,
+    owner_user_id INTEGER NOT NULL DEFAULT 0
 );
 
--- Legacy settings table kept in sync for backward compatibility
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,      -- pbkdf2_sha256$<iter>$<saltHex>$<hashHex>
+    role TEXT NOT NULL DEFAULT 'student',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,      -- SHA-256 hex of raw random session token
+    user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    service_code TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT ''
+);
+
+-- Stores legacy pause flag and persistent HMAC signing secret
 CREATE TABLE IF NOT EXISTS queue_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

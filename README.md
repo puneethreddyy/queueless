@@ -27,8 +27,10 @@ flowchart LR
 ## Features Implemented
 
 - **5 independent campus queues** (`general`/`QL`, `canteen`/`CN`, `xerox`/`XR`, `admin`/`AD`, `library`/`LB`) with separate token numbering, pause state, and active counter counts.
-- **Student Dashboard (`/`):** Live service overview cards, join queue, instant token copy, saved active token in `localStorage`, live position/progress bar, inline cancel confirmation, skipped/served/paused badges, and toast notifications.
-- **Staff Operations Console (`/staff.html`):** Service switcher pills, active counter stepper (`1`–`10`), counter assignment dropdown, KPI cards, **Active Queue**, **Skipped**, and **Completed** tabs, **Call Next**, **Serve**, **Skip**, **Cancel**, **Pause/Resume**, and optional `QUEUELESS_STAFF_KEY` unlock gate.
+- **Student Dashboard (`/`):** Live service overview cards, join queue, instant token copy, saved active token in `localStorage`, optional student account sign-in (`My Tokens`), tamper-resistant **HMAC-SHA256 verification code**, printable ticket view, live position/progress bar, inline cancel confirmation, skipped/served/paused badges, and toast notifications.
+- **Staff Operations Console (`/staff.html`):** Service switcher pills, active counter stepper (`1`–`10`), counter assignment dropdown, KPI cards, **Verify Ticket** panel, **Active Queue**, **Skipped**, and **Completed** tabs, **Call Next**, **Serve**, **Skip**, **Cancel**, **Pause/Resume**, and staff key / staff account auth gate.
+- **Admin Analytics & Audit Trail (`/admin.html`):** Daily & all-time KPIs, per-service breakdown cards, pure-CSS 24-hour Joins/Serves bar chart, and filterable SQLite audit log (latest 50 events).
+- **Security & Auth:** Portable **FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 + RFC 2898 PBKDF2-HMAC-SHA256** (100,000 iterations + per-user CSPRNG salt), hashed 256-bit sessions in SQLite (`HttpOnly; SameSite=Strict` cookie or `Bearer` token), student token ownership enforcement (`403` if another student tries to cancel), JSON escaping, `X-Content-Type-Options: nosniff`, and persistent HMAC ticket signing secret.
 - **Smart Waiting-Time Estimation:** Starts from each service's baseline duration (`base_avg_minutes`), automatically switches to a rolling average of up to the last 10 valid inter-service completion gaps (`30s`–`30m`) once enough served history exists, and scales by `activeCounters`.
 - **Real-time updates:** Native CivetWeb WebSocket endpoint (`/ws`) with RFC 6455 close handshake, exponential backoff reconnect, and polling fallback.
 - **SQLite persistence:** All tokens, lifecycle states (`0=cancelled`, `1=waiting`, `2=served`, `3=skipped`), timestamps, serving counters, and per-service pause/counter configs survive server restarts.
@@ -46,6 +48,7 @@ queueless/
 │   │   ├── queue.h
 │   │   └── token.h
 │   └── src/
+│       ├── crypto.c
 │       ├── database.c
 │       ├── main.c
 │       ├── queue.c
@@ -57,7 +60,12 @@ queueless/
 │   ├── script.js
 │   ├── staff.html
 │   ├── staff.css
-│   └── staff.js
+│   ├── staff.js
+│   ├── admin.html
+│   ├── admin.css
+│   └── admin.js
+├── docs/
+│   └── DEPLOYMENT.md
 ├── database/
 │   └── schema.sql
 ├── tests/
@@ -74,12 +82,12 @@ Make sure MSYS2 UCRT64 has `gcc`, `sqlite3`, and `civetweb` installed (`C:\msys6
 
 ### Build HTTP Web Server
 ```powershell
-gcc -Wall -Wextra -Werror -Ibackend/include backend/src/server.c backend/src/queue.c backend/src/token.c backend/src/database.c -lcivetweb -lsqlite3 -lm -o queueless_server.exe
+gcc -Wall -Wextra -Werror -Ibackend/include backend/src/server.c backend/src/queue.c backend/src/token.c backend/src/database.c backend/src/crypto.c -lcivetweb -lsqlite3 -lm -lbcrypt -o queueless_server.exe
 ```
 
 ### Build Console App (Optional)
 ```powershell
-gcc -Wall -Wextra -Werror -Ibackend/include backend/src/main.c backend/src/queue.c backend/src/token.c backend/src/database.c -lsqlite3 -lm -o queueless.exe
+gcc -Wall -Wextra -Werror -Ibackend/include backend/src/main.c backend/src/queue.c backend/src/token.c backend/src/database.c backend/src/crypto.c -lsqlite3 -lm -lbcrypt -o queueless.exe
 ```
 
 ### Run Locally
@@ -89,6 +97,7 @@ gcc -Wall -Wextra -Werror -Ibackend/include backend/src/main.c backend/src/queue
 
 - **Student Dashboard:** `http://localhost:8080`
 - **Staff Operations Panel:** `http://localhost:8080/staff.html`
+- **Admin Analytics Panel:** `http://localhost:8080/admin.html`
 - **Live WebSocket Feed:** `ws://localhost:8080/ws`
 
 ---
@@ -99,7 +108,11 @@ gcc -Wall -Wextra -Werror -Ibackend/include backend/src/main.c backend/src/queue
 |---|---|---|
 | `QUEUELESS_PORT` | `8080` | HTTP and WebSocket listening port. |
 | `QUEUELESS_DB_PATH` | `database/queueless.db` | SQLite database file path (handy for tests/staging). |
-| `QUEUELESS_STAFF_KEY` | *(unset)* | When set, all staff APIs require header `X-Staff-Key: <value>`. Unset = open local dev mode. |
+| `QUEUELESS_STAFF_KEY` | *(unset)* | When set, staff APIs accept header `X-Staff-Key: <value>` (or a logged-in `staff` user session). |
+| `QUEUELESS_ADMIN_EMAIL` | *(unset)* | Seeds a `staff` user account on startup when paired with `QUEUELESS_ADMIN_PASSWORD`. |
+| `QUEUELESS_ADMIN_PASSWORD` | *(unset)* | Password hashed with PBKDF2-HMAC-SHA256 (100k iterations) for the seeded staff account. |
+| `QUEUELESS_REQUIRE_AUTH` | `0` | Set to `1` to require login for joining/cancelling queues and viewing verification signatures. |
+| `QUEUELESS_SIGNING_KEY` | *(auto-generated)* | HMAC-SHA256 secret for ticket verification codes (persisted in SQLite when unset). |
 
 Example with staff authorization enabled:
 ```powershell
@@ -113,6 +126,12 @@ $env:QUEUELESS_STAFF_KEY = "replace-with-strong-key"
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
+| `POST` | `/api/auth/register` | Public | Register a `student` account (PBKDF2 hashed, sets `HttpOnly` cookie). |
+| `POST` | `/api/auth/login` | Public | Sign in and create a hashed session token in SQLite. |
+| `POST` | `/api/auth/logout` | Session | Delete session from SQLite and clear cookie. |
+| `GET` | `/api/auth/me` | Session | Return current user profile (no hash) and their own tokens. |
+| `GET` | `/api/verify?token=CN001&sig=XXXXXXXX` | Public | Verify HMAC-SHA256 ticket signature and return live status. |
+| `GET` | `/api/analytics?action=all` | Staff | Return daily/all-time stats, 24-hour breakdown, and latest 50 audit logs. |
 | `GET` | `/api/services` | Public | List all 5 services with waiting counts, counters, pause flag, and ETA source. |
 | `POST` | `/api/join?service=canteen` | Public | Generate next token for service (defaults to `general`; `503` if paused). |
 | `GET` | `/api/status?token=CN001` | Public | Return token status, people ahead, wait estimate, counters, and ETA metadata. |
@@ -151,10 +170,10 @@ It verifies **77 assertions** covering:
 
 ## Known Limitations & Future Roadmap
 
-- **Cancellation ownership:** `POST /api/cancel` is currently callable without authentication so students can cancel tickets from the browser before user accounts exist. Real student/staff accounts with hashed passwords and per-user token ownership are planned for the next security phase.
-- **No TLS built-in:** Local HTTP/WS is intended for development; production deployment should run behind a reverse proxy (HTTPS/WSS) with persistent volume storage for SQLite.
-- **Capacity cap:** In-memory queue snapshot defaults to `MAX_STUDENTS = 1000` records. Archiving old days/records or querying SQLite directly with pagination will lift this cap cleanly.
-- **Planned next:** QR code ticket verification, student & staff login (bcrypt/argon2 + sessions), daily analytics reports, and audit logs.
+- **TLS / HTTPS:** Local HTTP/WS is intended for development; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for reverse-proxy TLS, persistent SQLite volumes, and production cookie hardening (`Secure`).
+- **Anonymous local dev mode:** When `QUEUELESS_REQUIRE_AUTH=0` (default for local learning), anonymous tokens can be joined and cancelled freely; any token joined by a logged-in student is strictly protected (`403` for other students). Set `QUEUELESS_REQUIRE_AUTH=1` for production.
+- **Capacity cap:** In-memory queue snapshot defaults to `MAX_STUDENTS = 1000` records per single server instance.
+- **Planned next:** Rate limiting, scannable QR image generation for the signed `verifyUrl`, CSV export for daily reports, and pagination beyond 1,000 records.
 
 ---
 
