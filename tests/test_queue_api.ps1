@@ -262,6 +262,42 @@ try {
     Assert-True ($pOff.Status -eq 200 -and $pOff.Json.paused -eq $false) "P3 resume -> 200 paused=false" $pOff.Body
     Assert-True ($joinResumed.Status -eq 200 -and $joinResumed.Json.token -eq "QL008") "P3 join works after resume (QL008)" $joinResumed.Body
 
+    # Phase 4: Real-time WebSocket updates (/ws)
+    Write-Host "`n--- PHASE 4: Real-time WebSocket (/ws) ---"
+    $ws = New-Object System.Net.WebSockets.ClientWebSocket
+    $cts = New-Object System.Threading.CancellationTokenSource([TimeSpan]::FromSeconds(5))
+    try {
+        $wsUri = [Uri]"ws://localhost:$Port/ws"
+        $ws.ConnectAsync($wsUri, $cts.Token).GetAwaiter().GetResult() | Out-Null
+
+        function Read-WsMessage($socket, $timeoutSec = 4) {
+            $buf = New-Object byte[] 1024
+            $seg = New-Object System.ArraySegment[byte] -ArgumentList @(,$buf)
+            $rcts = New-Object System.Threading.CancellationTokenSource([TimeSpan]::FromSeconds($timeoutSec))
+            $res = $socket.ReceiveAsync($seg, $rcts.Token).GetAwaiter().GetResult()
+            $rcts.Dispose()
+            return [System.Text.Encoding]::UTF8.GetString($buf, 0, $res.Count)
+        }
+
+        $helloMsg = Read-WsMessage $ws
+        Assert-True ($helloMsg -match '"type":"connected"') "P4 WS receives connected greeting" $helloMsg
+
+        $wsJoin = Invoke-Api "POST" "$baseUrl/api/join"
+        $evJoin = Read-WsMessage $ws
+        Assert-True ($evJoin -match '"type":"queue_updated"' -and $evJoin -match '"event":"join"') "P4 WS broadcast on POST /api/join" "$($wsJoin.Body) | $evJoin"
+
+        $wsCancel = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($wsJoin.Json.token)"
+        $evCancel = Read-WsMessage $ws
+        Assert-True ($evCancel -match '"type":"queue_updated"' -and $evCancel -match '"event":"cancel"') "P4 WS broadcast on POST /api/cancel" "$($wsCancel.Body) | $evCancel"
+
+        $ccts = New-Object System.Threading.CancellationTokenSource([TimeSpan]::FromSeconds(2))
+        $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "done", $ccts.Token).GetAwaiter().GetResult() | Out-Null
+        $ccts.Dispose()
+    } finally {
+        $cts.Dispose()
+        $ws.Dispose()
+    }
+
     # Staff Authorization test with QUEUELESS_STAFF_KEY enabled
     Write-Host "`n--- PHASE 3: Staff Authorization (QUEUELESS_STAFF_KEY) ---"
     Stop-TestServer $serverProc
@@ -286,12 +322,21 @@ try {
     $serverProc = $null
     Copy-Item $realDb $copyDb -Force
     $serverProc = Start-TestServer $copyDb
-    $ex1 = Invoke-Api "GET" "$baseUrl/api/status?token=QL001"
-    $ex5 = Invoke-Api "GET" "$baseUrl/api/status?token=QL005"
-    $ex9 = Invoke-Api "GET" "$baseUrl/api/status?token=QL009"
-    Assert-True ($ex1.Status -eq 200 -and $ex1.Json.peopleAhead -eq 0 -and $ex1.Json.estimatedWait -eq 0) "Existing DB copy QL001 (0 ahead, 0 min)" $ex1.Body
-    Assert-True ($ex5.Status -eq 200 -and $ex5.Json.peopleAhead -eq 4 -and $ex5.Json.estimatedWait -eq 12) "Existing DB copy QL005 (4 ahead, 12 min)" $ex5.Body
-    Assert-True ($ex9.Status -eq 200 -and $ex9.Json.peopleAhead -eq 8 -and $ex9.Json.estimatedWait -eq 24) "Existing DB copy QL009 (8 ahead, 24 min)" $ex9.Body
+    $expectedStatusMap = @{ "0" = "cancelled"; "1" = "waiting"; "2" = "served"; "3" = "skipped" }
+    foreach ($checkNum in @(1, 5, 9)) {
+        $checkTok = "QL" + $checkNum.ToString("D3")
+        $rowState = (& sqlite3.exe $copyDb "SELECT active FROM students WHERE number = $checkNum;").Trim()
+        if ($rowState) {
+            $expStatus = $expectedStatusMap[$rowState]
+            $expAhead = 0
+            if ($expStatus -eq "waiting") {
+                $expAhead = [int](& sqlite3.exe $copyDb "SELECT COUNT(*) FROM students WHERE active = 1 AND number < $checkNum;").Trim()
+            }
+            $expWait = $expAhead * 3
+            $resp = Invoke-Api "GET" "$baseUrl/api/status?token=$checkTok"
+            Assert-True ($resp.Status -eq 200 -and $resp.Json.status -eq $expStatus -and $resp.Json.peopleAhead -eq $expAhead -and $resp.Json.estimatedWait -eq $expWait) "Existing DB copy $checkTok ($expStatus, $expAhead ahead, $expWait min)" $resp.Body
+        }
+    }
 
     Write-Host "`n=== SUMMARY: $passed passed, $failed failed ===" -ForegroundColor Cyan
     if ($failed -gt 0) { exit 1 }

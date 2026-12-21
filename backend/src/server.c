@@ -9,8 +9,186 @@
 #include "civetweb.h"
 #include "queue.h"
 
-#define MAX_TOKEN_LEN 32
-#define MAX_BODY_LEN  256
+#ifdef _WIN32
+#include <windows.h>
+static CRITICAL_SECTION wsLock;
+#else
+#include <pthread.h>
+static pthread_mutex_t wsLock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+#define MAX_TOKEN_LEN  32
+#define MAX_BODY_LEN   256
+#define MAX_WS_CLIENTS 32
+
+/* Active WebSocket client registry (kept below default 50 worker threads) */
+static int wsLockInitialized = 0;
+static struct mg_connection *wsClients[MAX_WS_CLIENTS];
+static unsigned long wsEventVersion = 0;
+
+static void initWsLock(void)
+{
+    if (!wsLockInitialized)
+    {
+#ifdef _WIN32
+        InitializeCriticalSection(&wsLock);
+#endif
+        memset(wsClients, 0, sizeof(wsClients));
+        wsLockInitialized = 1;
+    }
+}
+
+static void lockWs(void)
+{
+    if (!wsLockInitialized)
+        return;
+#ifdef _WIN32
+    EnterCriticalSection(&wsLock);
+#else
+    pthread_mutex_lock(&wsLock);
+#endif
+}
+
+static void unlockWs(void)
+{
+    if (!wsLockInitialized)
+        return;
+#ifdef _WIN32
+    LeaveCriticalSection(&wsLock);
+#else
+    pthread_mutex_unlock(&wsLock);
+#endif
+}
+
+/* Reject new WebSocket connections if all slots are busy */
+static int wsConnectHandler(const struct mg_connection *conn, void *cbdata)
+{
+    (void)conn;
+    (void)cbdata;
+
+    int hasSlot = 0;
+    lockWs();
+    for (int i = 0; i < MAX_WS_CLIENTS; i++)
+    {
+        if (wsClients[i] == NULL)
+        {
+            hasSlot = 1;
+            break;
+        }
+    }
+    unlockWs();
+
+    return hasSlot ? 0 : 1;
+}
+
+static void wsReadyHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    unsigned long version = 0;
+    int stored = 0;
+
+    lockWs();
+    for (int i = 0; i < MAX_WS_CLIENTS; i++)
+    {
+        if (wsClients[i] == NULL)
+        {
+            wsClients[i] = conn;
+            stored = 1;
+            break;
+        }
+    }
+    version = wsEventVersion;
+    unlockWs();
+
+    if (!stored)
+        return;
+
+    int paused = isQueuePaused();
+    char hello[160];
+    int len = snprintf(hello, sizeof(hello),
+                       "{\"type\":\"connected\",\"version\":%lu,\"paused\":%s}",
+                       version, paused ? "true" : "false");
+    if (len > 0)
+    {
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, hello, (size_t)len);
+    }
+}
+
+static int wsDataHandler(struct mg_connection *conn, int bits,
+                         char *data, size_t dataLen, void *cbdata)
+{
+    (void)cbdata;
+    int opcode = bits & 0x0F;
+
+    if (opcode == MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE)
+    {
+        /* Echo the close frame to complete the RFC 6455 close handshake cleanly */
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, data, dataLen);
+        return 0;
+    }
+
+    if (opcode == MG_WEBSOCKET_OPCODE_PING)
+    {
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_PONG, data, dataLen);
+    }
+
+    /* Keep socket open; clients only listen for server-sent invalidation pings */
+    return 1;
+}
+
+static void wsCloseHandler(const struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    /* CivetWeb does not free conn until this returns, keeping broadcasts safe */
+    lockWs();
+    for (int i = 0; i < MAX_WS_CLIENTS; i++)
+    {
+        if (wsClients[i] == conn)
+        {
+            wsClients[i] = NULL;
+        }
+    }
+    unlockWs();
+}
+
+/*
+ * Broadcast a lightweight invalidation event to all connected browsers.
+ * Intentionally excludes queue listings so unauthenticated sockets never leak data.
+ */
+static void broadcastQueueEvent(const char *eventName)
+{
+    int paused = isQueuePaused();
+    char payload[192];
+
+    lockWs();
+    wsEventVersion++;
+    int len = snprintf(payload, sizeof(payload),
+                       "{\"type\":\"queue_updated\",\"event\":\"%s\","
+                       "\"version\":%lu,\"paused\":%s}",
+                       eventName ? eventName : "change",
+                       wsEventVersion,
+                       paused ? "true" : "false");
+
+    if (len > 0)
+    {
+        for (int i = 0; i < MAX_WS_CLIENTS; i++)
+        {
+            if (wsClients[i] != NULL)
+            {
+                int written = mg_websocket_write(wsClients[i],
+                                                 MG_WEBSOCKET_OPCODE_TEXT,
+                                                 payload, (size_t)len);
+                if (written <= 0)
+                {
+                    wsClients[i] = NULL;
+                }
+            }
+        }
+    }
+    unlockWs();
+}
 
 /* ---------- Growable JSON buffer (avoids truncation for /api/queue) ---------- */
 typedef struct
@@ -346,6 +524,7 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
              "\"estimatedWait\":%d,\"paused\":false}",
              created.token, created.number, peopleAhead, estimatedWait);
 
+    broadcastQueueEvent("join");
     return sendJson(conn, 200, "OK", response);
 }
 
@@ -484,6 +663,7 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
              "\"status\":\"cancelled\",\"message\":\"Token cancelled successfully\"}",
              cancelled.token, cancelled.number);
 
+    broadcastQueueEvent("cancel");
     return sendJson(conn, 200, "OK", response);
 }
 
@@ -659,6 +839,7 @@ static int callNextHandler(struct mg_connection *conn, void *cbdata)
              "\"status\":\"served\",\"message\":\"Now serving %s\"}",
              called.token, called.number, called.token);
 
+    broadcastQueueEvent("call_next");
     return sendJson(conn, 200, "OK", response);
 }
 
@@ -723,6 +904,7 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
              "\"status\":\"served\",\"message\":\"Token marked as served\"}",
              served.token, served.number);
 
+    broadcastQueueEvent("serve");
     return sendJson(conn, 200, "OK", response);
 }
 
@@ -796,6 +978,7 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
              "\"status\":\"skipped\",\"message\":\"Token skipped\"}",
              skipped.token, skipped.number);
 
+    broadcastQueueEvent("skip");
     return sendJson(conn, 200, "OK", response);
 }
 
@@ -820,6 +1003,7 @@ static int pauseHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Could not pause queue\"}");
     }
 
+    broadcastQueueEvent("pause");
     return sendJson(conn, 200, "OK",
                     "{\"success\":true,\"paused\":true,"
                     "\"message\":\"Queue paused\"}");
@@ -846,6 +1030,7 @@ static int resumeHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Could not resume queue\"}");
     }
 
+    broadcastQueueEvent("resume");
     return sendJson(conn, 200, "OK",
                     "{\"success\":true,\"paused\":false,"
                     "\"message\":\"Queue resumed\"}");
@@ -858,6 +1043,8 @@ int main(void)
         printf("QueueLess database initialization failed!\n");
         return 1;
     }
+
+    initWsLock();
 
     const char *port = getenv("QUEUELESS_PORT");
     if (port == NULL || port[0] == '\0')
@@ -895,12 +1082,21 @@ int main(void)
     mg_set_request_handler(ctx, "/api/pause", pauseHandler, NULL);
     mg_set_request_handler(ctx, "/api/resume", resumeHandler, NULL);
 
+    /* Real-time WebSocket endpoint */
+    mg_set_websocket_handler(ctx, "/ws",
+                             wsConnectHandler,
+                             wsReadyHandler,
+                             wsDataHandler,
+                             wsCloseHandler,
+                             NULL);
+
     printf("\n==============================================\n");
     printf("           QUEUELESS WEB SERVER\n");
     printf("==============================================\n");
     printf("Server Status  : RUNNING\n");
     printf("Student Site   : http://localhost:%s\n", port);
     printf("Staff Panel    : http://localhost:%s/staff.html\n", port);
+    printf("Live Updates   : ws://localhost:%s/ws\n", port);
     printf("Staff Auth     : %s\n",
            isStaffAuthEnabled() ? "ENABLED (QUEUELESS_STAFF_KEY)" : "DISABLED (local dev mode)");
     printf("----------------------------------------------\n");

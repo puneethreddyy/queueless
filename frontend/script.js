@@ -68,6 +68,10 @@ const elements = {
 
 let currentTokenData = null;
 let isBusy = false;
+let liveSocket = null;
+let wsReconnectDelay = 2000;
+let wsReconnectTimer = null;
+let fallbackPollTimer = null;
 
 /* ---------- Storage helpers ---------- */
 function loadSavedMeta() {
@@ -129,8 +133,17 @@ function updateSavedBar(token) {
 
 /* ---------- UI feedback helpers ---------- */
 function setConnectionState(state) {
+    if (state === "online" && liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+        return;
+    }
     elements.connectionIndicator.classList.remove("online", "offline");
-    if (state === "online") {
+    if (state === "live") {
+        elements.connectionIndicator.classList.add("online");
+        elements.connectionText.textContent = "Live (WebSocket)";
+    } else if (state === "polling") {
+        elements.connectionIndicator.classList.add("online");
+        elements.connectionText.textContent = "Live (Polling fallback)";
+    } else if (state === "online") {
         elements.connectionIndicator.classList.add("online");
         elements.connectionText.textContent = "Server connected";
     } else if (state === "offline") {
@@ -450,7 +463,24 @@ async function checkQueue(explicitToken, options = {}) {
             updateSavedBar(data.token);
         }
 
+        const previous = currentTokenData && currentTokenData.token === data.token
+            ? { status: currentTokenData.status, peopleAhead: currentTokenData.peopleAhead }
+            : null;
+
         renderTokenData(data, initialAhead);
+
+        if (silent && previous) {
+            if (previous.status === "waiting" && data.status === "served") {
+                showToast(`It's your turn! (${data.token})`, "Staff marked your token as served.", "info");
+            } else if (previous.status === "waiting" && data.status === "skipped") {
+                showToast(`Token ${data.token} skipped`, "Please check at the counter.", "info");
+            } else if (previous.status === "waiting" && data.status === "cancelled") {
+                showToast(`Token ${data.token} cancelled`, "This token was cancelled.", "error");
+            } else if (previous.status === "waiting" && data.status === "waiting" &&
+                       previous.peopleAhead > 0 && data.peopleAhead === 0) {
+                showToast("You're next in line!", `${data.token} is now position #1.`, "success");
+            }
+        }
 
         if (!silent) {
             const toastType = data.status === "waiting"
@@ -584,6 +614,82 @@ function bindEvents() {
     });
 }
 
+/* ---------- Real-time WebSocket + polling fallback ---------- */
+function startFallbackPolling() {
+    if (fallbackPollTimer !== null) return;
+    fallbackPollTimer = window.setInterval(() => {
+        if (document.hidden) return;
+        if (currentTokenData && (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
+            checkQueue(currentTokenData.token, { silent: true, source: "refresh" });
+        }
+    }, 6000);
+}
+
+function stopFallbackPolling() {
+    if (fallbackPollTimer !== null) {
+        window.clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+    }
+}
+
+function scheduleReconnect() {
+    if (wsReconnectTimer !== null) return;
+    wsReconnectTimer = window.setTimeout(() => {
+        wsReconnectTimer = null;
+        wsReconnectDelay = Math.min(wsReconnectDelay * 2, 10000);
+        connectLiveUpdates();
+    }, wsReconnectDelay);
+}
+
+function connectLiveUpdates() {
+    if (typeof WebSocket === "undefined") {
+        setConnectionState("polling");
+        startFallbackPolling();
+        return;
+    }
+
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+
+    try {
+        liveSocket = new WebSocket(wsUrl);
+    } catch {
+        setConnectionState("polling");
+        startFallbackPolling();
+        scheduleReconnect();
+        return;
+    }
+
+    liveSocket.addEventListener("open", () => {
+        wsReconnectDelay = 2000;
+        stopFallbackPolling();
+        setConnectionState("live");
+    });
+
+    liveSocket.addEventListener("message", (event) => {
+        try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "queue_updated" && currentTokenData &&
+                (currentTokenData.status === "waiting" || currentTokenData.status === "skipped")) {
+                checkQueue(currentTokenData.token, { silent: true, source: "refresh" });
+            }
+        } catch {
+            // Ignore malformed socket frames
+        }
+    });
+
+    liveSocket.addEventListener("close", () => {
+        liveSocket = null;
+        setConnectionState("polling");
+        startFallbackPolling();
+        scheduleReconnect();
+    });
+
+    liveSocket.addEventListener("error", () => {
+        if (liveSocket) liveSocket.close();
+    });
+}
+
 /* ---------- Boot ---------- */
 function init() {
     bindEvents();
@@ -594,6 +700,8 @@ function init() {
         elements.tokenInput.value = saved.token;
         checkQueue(saved.token, { silent: true, source: "refresh" });
     }
+
+    connectLiveUpdates();
 }
 
 init();

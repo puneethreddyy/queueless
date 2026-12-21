@@ -68,6 +68,11 @@ const el = {
 let lastSnapshot = null;
 let pendingCancelToken = null;
 let isBusy = false;
+let liveSocket = null;
+let wsReconnectDelay = 2000;
+let wsReconnectTimer = null;
+let fallbackPollTimer = null;
+let isUnlocked = false;
 
 /* ---------- Staff key helpers (sessionStorage clears when tab closes) ---------- */
 function getStaffKey() {
@@ -94,8 +99,17 @@ function authHeaders() {
 
 /* ---------- UI Helpers ---------- */
 function setConnectionState(state) {
+    if (state === "online" && liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+        return;
+    }
     el.staffConnIndicator.classList.remove("online", "offline");
-    if (state === "online") {
+    if (state === "live") {
+        el.staffConnIndicator.classList.add("online");
+        el.staffConnText.textContent = "Live (WebSocket)";
+    } else if (state === "polling") {
+        el.staffConnIndicator.classList.add("online");
+        el.staffConnText.textContent = "Live (Polling fallback)";
+    } else if (state === "online") {
         el.staffConnIndicator.classList.add("online");
         el.staffConnText.textContent = "Server connected";
     } else if (state === "offline") {
@@ -139,6 +153,7 @@ function showToast(title, message, type = "info") {
 }
 
 function showAuthGate(message) {
+    isUnlocked = false;
     el.authGate.classList.remove("hidden");
     el.staffContent.classList.add("hidden");
     el.lockBtn.classList.add("hidden");
@@ -147,6 +162,7 @@ function showAuthGate(message) {
 }
 
 function showDashboard() {
+    isUnlocked = true;
     el.authGate.classList.add("hidden");
     el.staffContent.classList.remove("hidden");
 }
@@ -538,5 +554,79 @@ function bindEvents() {
     el.staffDismissCancelBtn.addEventListener("click", hideCancelConfirm);
 }
 
+/* ---------- Real-time WebSocket + polling fallback ---------- */
+function startFallbackPolling() {
+    if (fallbackPollTimer !== null) return;
+    fallbackPollTimer = window.setInterval(() => {
+        if (document.hidden || !isUnlocked || isBusy) return;
+        loadQueue(true);
+    }, 6000);
+}
+
+function stopFallbackPolling() {
+    if (fallbackPollTimer !== null) {
+        window.clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+    }
+}
+
+function scheduleReconnect() {
+    if (wsReconnectTimer !== null) return;
+    wsReconnectTimer = window.setTimeout(() => {
+        wsReconnectTimer = null;
+        wsReconnectDelay = Math.min(wsReconnectDelay * 2, 10000);
+        connectLiveUpdates();
+    }, wsReconnectDelay);
+}
+
+function connectLiveUpdates() {
+    if (typeof WebSocket === "undefined") {
+        setConnectionState("polling");
+        startFallbackPolling();
+        return;
+    }
+
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+
+    try {
+        liveSocket = new WebSocket(wsUrl);
+    } catch {
+        setConnectionState("polling");
+        startFallbackPolling();
+        scheduleReconnect();
+        return;
+    }
+
+    liveSocket.addEventListener("open", () => {
+        wsReconnectDelay = 2000;
+        stopFallbackPolling();
+        setConnectionState("live");
+    });
+
+    liveSocket.addEventListener("message", (event) => {
+        try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "queue_updated" && isUnlocked && !isBusy) {
+                loadQueue(true);
+            }
+        } catch {
+            // Ignore malformed socket frames
+        }
+    });
+
+    liveSocket.addEventListener("close", () => {
+        liveSocket = null;
+        setConnectionState("polling");
+        startFallbackPolling();
+        scheduleReconnect();
+    });
+
+    liveSocket.addEventListener("error", () => {
+        if (liveSocket) liveSocket.close();
+    });
+}
+
 bindEvents();
 loadQueue(true);
+connectLiveUpdates();
