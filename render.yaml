@@ -1,0 +1,34 @@
+# Render Blueprint for QueueLess — Path A ($0/month)
+# Pure C11 + CivetWeb (HTTP + WebSockets) connected to Supabase Free PostgreSQL (libpq).
+# No persistent disk needed because all state lives in Supabase PostgreSQL.
+services:
+  - type: web
+    name: queueless
+    runtime: docker
+    plan: free
+    region: frankfurt
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: QUEUELESS_HOST
+        value: "0.0.0.0"
+      - key: QUEUELESS_HEADLESS
+        value: "1"
+      - key: QUEUELESS_STATIC_DIR
+        value: /app/frontend
+      - key: QUEUELESS_SECURE_COOKIES
+        value: "1"
+      - key: QUEUELESS_REQUIRE_AUTH
+        value: "0"
+      - key: QUEUELESS_SIGNING_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: QUEUELESS_ADMIN_EMAIL
+        sync: false
+      - key: QUEUELESS_ADMIN_PASSWORD
+        sync: false
+      - key: QUEUELESS_STAFF_KEY
+        sync: false
+      - key: QUEUELESS_ALLOWED_ORIGIN
+        sync: false

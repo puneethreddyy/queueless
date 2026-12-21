@@ -37,7 +37,28 @@ static int openDatabase(sqlite3 **db)
     }
 
     sqlite3_busy_timeout(*db, SQLITE_BUSY_TIMEOUT_MS);
+    sqlite3_exec(*db, "PRAGMA journal_mode = WAL;", NULL, NULL, NULL);
+    sqlite3_exec(*db, "PRAGMA synchronous = NORMAL;", NULL, NULL, NULL);
     return 1;
+}
+
+int isDatabaseHealthy(void)
+{
+    sqlite3 *db = NULL;
+    if (!openDatabase(&db))
+        return 0;
+
+    sqlite3_stmt *stmt = NULL;
+    int ok = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1;", -1, &stmt, NULL) == SQLITE_OK)
+    {
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            ok = 1;
+        sqlite3_finalize(stmt);
+    }
+
+    sqlite3_close(db);
+    return ok;
 }
 
 static int tableHasColumn(sqlite3 *db, const char *tableName,

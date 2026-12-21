@@ -1,0 +1,25 @@
+# Exclude VCS, binaries, local DBs, secrets, and test/doc files from Docker build context
+.git
+.gitignore
+.vscode
+*.exe
+*.o
+*.obj
+*.out
+*.dll
+*.so
+*.dylib
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.log
+*.tmp
+tests
+docs
+deploy
+README.md

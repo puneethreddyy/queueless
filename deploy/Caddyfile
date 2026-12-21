@@ -1,0 +1,16 @@
+# Reverse proxy template for a Linux VPS (Caddy handles HTTPS + WSS automatically)
+# Replace queueless.example.edu with your actual domain pointing at the VPS IP.
+
+queueless.example.edu {
+    encode gzip
+
+    # WebSockets (/ws) and REST/static traffic both forward directly to CivetWeb
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-Proto https
+        header_up X-Real-IP {remote_host}
+    }
+
+    log {
+        output file /var/log/caddy/queueless.log
+    }
+}

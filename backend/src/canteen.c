@@ -142,6 +142,8 @@ static int openDb(sqlite3 **db)
         return 0;
     }
     sqlite3_busy_timeout(*db, 3000);
+    sqlite3_exec(*db, "PRAGMA journal_mode = WAL;", NULL, NULL, NULL);
+    sqlite3_exec(*db, "PRAGMA synchronous = NORMAL;", NULL, NULL, NULL);
     sqlite3_exec(*db, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
     return 1;
 }

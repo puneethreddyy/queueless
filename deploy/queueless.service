@@ -1,0 +1,29 @@
+# systemd unit template for Linux VPS deployment
+# Install to: /etc/systemd/system/queueless.service
+# Secrets live in /etc/queueless.env (chmod 600, owned by root) — never in Git!
+
+[Unit]
+Description=QueueLess Virtual Queue & Smart Canteen Server (C11 + CivetWeb; PostgreSQL or SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=queueless
+Group=queueless
+WorkingDirectory=/opt/queueless
+EnvironmentFile=/etc/queueless.env
+ExecStart=/opt/queueless/queueless_server
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# Required when running the SQLite build; create the folder owned by queueless:queueless
+# (safe to remove this line if running the default PostgreSQL build).
+ReadWritePaths=/var/lib/queueless
+
+[Install]
+WantedBy=multi-user.target

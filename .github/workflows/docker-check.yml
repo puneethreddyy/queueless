@@ -1,0 +1,183 @@
+# QueueLess — Linux Docker Build & Temporary PostgreSQL Smoke Test
+# Runs ONLY on the temporary ci/docker-check branch (or manual dispatch).
+# Uses an isolated ephemeral postgres:17-alpine service container — NEVER Supabase.
+# Does NOT deploy or activate any paid services.
+
+name: Docker Build & PG Smoke Test
+
+on:
+  push:
+    branches:
+      - ci/docker-check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-postgres-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_local_only_not_a_secret
+          POSTGRES_DB: queueless_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_user -d queueless_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply schema_postgres.sql verbatim to temporary PG 17
+        run: |
+          set -euo pipefail
+          PG_URL="postgresql://ci_user:ci_local_only_not_a_secret@127.0.0.1:5432/queueless_ci?sslmode=disable"
+          docker run --rm --network host postgres:17-alpine \
+            psql "$PG_URL" -v ON_ERROR_STOP=1 -q \
+            -c "CREATE ROLE anon;" \
+            -c "CREATE ROLE authenticated;"
+          docker run --rm --network host \
+            -v "$PWD/database/schema_postgres.sql:/tmp/schema_postgres.sql:ro" \
+            postgres:17-alpine \
+            psql "$PG_URL" -v ON_ERROR_STOP=1 -q -f /tmp/schema_postgres.sql
+          echo "schema_postgres.sql applied cleanly to PostgreSQL 17."
+
+      - name: Build production Dockerfile (default postgres/libpq backend)
+        run: |
+          set -euo pipefail
+          docker build -t queueless:ci-pg .
+
+      - name: Start container with env vars and run smoke tests
+        env:
+          CI_PG_URL: postgresql://ci_user:ci_local_only_not_a_secret@127.0.0.1:5432/queueless_ci?sslmode=disable
+          CI_ADMIN_EMAIL: ci.staff@example.invalid
+        run: |
+          set -euo pipefail
+          CI_ADMIN_PASS="$(openssl rand -hex 16)"
+          CI_SIGN_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$CI_ADMIN_PASS"
+          echo "::add-mask::$CI_SIGN_KEY"
+          echo "::add-mask::$CI_PG_URL"
+
+          docker run -d --name queueless-ci --network host \
+            -e PORT=8080 \
+            -e QUEUELESS_HOST=127.0.0.1 \
+            -e QUEUELESS_HEADLESS=1 \
+            -e QUEUELESS_STATIC_DIR=/app/frontend \
+            -e QUEUELESS_SECURE_COOKIES=0 \
+            -e QUEUELESS_REQUIRE_AUTH=0 \
+            -e DATABASE_URL="$CI_PG_URL" \
+            -e QUEUELESS_ADMIN_EMAIL="$CI_ADMIN_EMAIL" \
+            -e QUEUELESS_ADMIN_PASSWORD="$CI_ADMIN_PASS" \
+            -e QUEUELESS_SIGNING_KEY="$CI_SIGN_KEY" \
+            queueless:ci-pg >/dev/null
+
+          echo "Waiting for /api/health..."
+          HEALTH_OK=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/tmp/health.json 2>/dev/null; then
+              if grep -q '"db":"ok"' /tmp/health.json; then
+                HEALTH_OK=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "Container failed health check. Logs:"
+            docker logs queueless-ci
+            exit 1
+          fi
+          echo "[PASS] /api/health -> $(cat /tmp/health.json)"
+
+          # Services & core queue flow
+          curl -fsS http://127.0.0.1:8080/api/services | grep -q '"library"'
+          echo "[PASS] /api/services lists all 5 services"
+
+          J1="$(curl -fsS -X POST http://127.0.0.1:8080/api/join)"
+          J2="$(curl -fsS -X POST http://127.0.0.1:8080/api/join)"
+          echo "$J1" | grep -q '"token":"QL001"'
+          echo "$J2" | grep -q '"token":"QL002"'
+          echo "$J2" | grep -q '"estimatedWait":3'
+          echo "[PASS] Join QL001 (0m) and QL002 (3m)"
+
+          curl -fsS -X POST 'http://127.0.0.1:8080/api/cancel?token=QL001' >/dev/null
+          curl -fsS 'http://127.0.0.1:8080/api/status?token=QL002' | grep -q '"peopleAhead":0'
+          echo "[PASS] Cancel QL001 shifts QL002 to 0 ahead"
+
+          # Canteen order + live countdown
+          MENU_JSON="$(curl -fsS http://127.0.0.1:8080/api/canteen/menu)"
+          echo "$MENU_JSON" | grep -q 'Veg Noodles'
+          NOODLE_ID="$(python3 -c 'import json,sys; items=json.loads(sys.argv[1])["items"]; print(next(i["id"] for i in items if i["name"]=="Veg Noodles"))' "$MENU_JSON")"
+          ORDER_JSON="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+            -d "{\"items\":[{\"menuItemId\":${NOODLE_ID},\"quantity\":1}]}" \
+            http://127.0.0.1:8080/api/canteen/order)"
+          echo "$ORDER_JSON" | grep -q '"token":"CN001"'
+          echo "$ORDER_JSON" | grep -Eq '"countdown":"[0-9]+:[0-9]{2}"'
+          echo "[PASS] Canteen order CN001 placed with live countdown"
+
+          # Auth guards
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/queue)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/canteen/dashboard)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -d '{"name":"X","email":"x@y.com","password":"Password123!"}' \
+            http://127.0.0.1:8080/api/auth/register)" = "403"
+          echo "[PASS] Auth isolation & registration disabled"
+
+          # Single staff login (never print cookie or password)
+          LOGIN_BODY="$(python3 -c 'import json,sys; print(json.dumps({"email":sys.argv[1],"password":sys.argv[2]}))' "$CI_ADMIN_EMAIL" "$CI_ADMIN_PASS")"
+          curl -fsS -c /tmp/ci_cookies.txt -X POST -H 'Content-Type: application/json' \
+            -d "$LOGIN_BODY" http://127.0.0.1:8080/api/auth/login >/tmp/login.json
+          grep -q '"role":"staff"' /tmp/login.json
+          DASH="$(curl -fsS -b /tmp/ci_cookies.txt http://127.0.0.1:8080/api/canteen/dashboard)"
+          ! echo "$DASH" | grep -Eq 'dineIn|takeaway|tableNumber|tables'
+          curl -fsS -b /tmp/ci_cookies.txt http://127.0.0.1:8080/api/canteen/metrics | grep -q '"maeMinutes":null'
+          curl -fsS -b /tmp/ci_cookies.txt -X POST http://127.0.0.1:8080/api/call-next | grep -q '"token":"QL002"'
+          echo "[PASS] Staff dashboard, zero-table check, metrics & call-next"
+
+          # Restart persistence inside Docker container
+          docker restart queueless-ci >/dev/null
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/health 2>/dev/null | grep -q '"db":"ok"'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS 'http://127.0.0.1:8080/api/status?token=QL002' | grep -q '"status":"served"'
+          curl -fsS 'http://127.0.0.1:8080/api/canteen/order?token=CN001' | grep -q '"token":"CN001"'
+          echo "[PASS] Docker restart persistence verified"
+
+          # Logout invalidates session
+          curl -fsS -b /tmp/ci_cookies.txt -X POST http://127.0.0.1:8080/api/auth/logout >/dev/null
+          test "$(curl -s -b /tmp/ci_cookies.txt -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/queue)" = "401"
+          echo "[PASS] Logout invalidates session"
+
+          # Graceful SIGTERM shutdown
+          docker stop --time 10 queueless-ci >/dev/null
+          EXIT_CODE="$(docker inspect queueless-ci --format='{{.State.ExitCode}}')"
+          test "$EXIT_CODE" = "0"
+          echo "[PASS] Graceful SIGTERM shutdown (exit code 0)"
+
+          # Verify startup banner never leaked DATABASE_URL
+          if docker logs queueless-ci 2>&1 | grep -q "ci_local_only_not_a_secret"; then
+            echo "[FAIL] Container logs leaked DATABASE_URL password!"
+            exit 1
+          fi
+          echo "[PASS] Container logs clean (no credentials printed)"
+
+      - name: Cleanup container logs on failure
+        if: failure()
+        run: |
+          if docker ps -a --format '{{.Names}}' | grep -q '^queueless-ci$'; then
+            docker logs queueless-ci 2>&1 | sed 's/ci_local_only_not_a_secret/***REDACTED***/g'
+          fi

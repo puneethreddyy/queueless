@@ -24,6 +24,7 @@ typedef struct
 } AuditEntry;
 
 const char *getDatabasePath(void);
+int isDatabaseHealthy(void);
 int initDatabase(void);
 int saveStudentToDatabase(Student student);
 int updateStudentInDatabase(int number, int active,

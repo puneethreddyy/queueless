@@ -1,6 +1,13 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +19,9 @@
 #include "crypto.h"
 #include "database.h"
 #include "queue.h"
+#ifdef QUEUELESS_USE_PG
+#include "pg_util.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -20,6 +30,54 @@ static CRITICAL_SECTION wsLock;
 #include <pthread.h>
 static pthread_mutex_t wsLock = PTHREAD_MUTEX_INITIALIZER;
 #endif
+
+static volatile sig_atomic_t keepRunning = 1;
+
+static void handleShutdownSignal(int sig)
+{
+    (void)sig;
+    keepRunning = 0;
+}
+
+static int equalsIgnoreCase(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a != '\0' && *b != '\0')
+    {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static const char *getAllowedOrigin(void)
+{
+    const char *origin = getenv("QUEUELESS_ALLOWED_ORIGIN");
+    return (origin != NULL && origin[0] != '\0') ? origin : NULL;
+}
+
+static int isSecureCookieEnabled(struct mg_connection *conn)
+{
+    const char *force = getenv("QUEUELESS_SECURE_COOKIES");
+    if (force != NULL && strcmp(force, "1") == 0)
+        return 1;
+
+    if (conn != NULL)
+    {
+        const char *proto = mg_get_header(conn, "X-Forwarded-Proto");
+        if (proto != NULL && equalsIgnoreCase(proto, "https"))
+            return 1;
+    }
+    return 0;
+}
+
+static int isHeadlessMode(void)
+{
+    const char *v = getenv("QUEUELESS_HEADLESS");
+    return v != NULL && strcmp(v, "1") == 0;
+}
 
 #define MAX_TOKEN_LEN       32
 #define MAX_SERVICE_LEN     24
@@ -68,8 +126,15 @@ static void unlockWs(void)
 
 static int wsConnectHandler(const struct mg_connection *conn, void *cbdata)
 {
-    (void)conn;
     (void)cbdata;
+
+    const char *allowedOrigin = getAllowedOrigin();
+    if (allowedOrigin != NULL)
+    {
+        const char *origin = mg_get_header(conn, "Origin");
+        if (origin != NULL && origin[0] != '\0' && strcmp(origin, allowedOrigin) != 0)
+            return 1;
+    }
 
     int hasSlot = 0;
     lockWs();
@@ -287,6 +352,19 @@ static int sendJsonWithCookie(struct mg_connection *conn, int statusCode,
                               const char *setCookieHeader)
 {
     unsigned long bodyLength = (unsigned long)strlen(body);
+    const char *allowedOrigin = getAllowedOrigin();
+    char corsHeaders[384] = {0};
+
+    if (allowedOrigin != NULL)
+    {
+        snprintf(corsHeaders, sizeof(corsHeaders),
+                 "Access-Control-Allow-Origin: %s\r\n"
+                 "Vary: Origin\r\n"
+                 "Access-Control-Allow-Credentials: true\r\n"
+                 "Access-Control-Allow-Headers: Content-Type, Authorization, X-Staff-Key\r\n"
+                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+                 allowedOrigin);
+    }
 
     if (setCookieHeader != NULL && setCookieHeader[0] != '\0')
     {
@@ -295,11 +373,14 @@ static int sendJsonWithCookie(struct mg_connection *conn, int statusCode,
                   "Content-Type: application/json\r\n"
                   "Cache-Control: no-store\r\n"
                   "X-Content-Type-Options: nosniff\r\n"
+                  "X-Frame-Options: DENY\r\n"
+                  "Referrer-Policy: same-origin\r\n"
+                  "%s"
                   "Set-Cookie: %s\r\n"
                   "Content-Length: %lu\r\n"
                   "Connection: close\r\n\r\n"
                   "%s",
-                  statusCode, statusText, setCookieHeader, bodyLength, body);
+                  statusCode, statusText, corsHeaders, setCookieHeader, bodyLength, body);
     }
     else
     {
@@ -308,10 +389,13 @@ static int sendJsonWithCookie(struct mg_connection *conn, int statusCode,
                   "Content-Type: application/json\r\n"
                   "Cache-Control: no-store\r\n"
                   "X-Content-Type-Options: nosniff\r\n"
+                  "X-Frame-Options: DENY\r\n"
+                  "Referrer-Policy: same-origin\r\n"
+                  "%s"
                   "Content-Length: %lu\r\n"
                   "Connection: close\r\n\r\n"
                   "%s",
-                  statusCode, statusText, bodyLength, body);
+                  statusCode, statusText, corsHeaders, bodyLength, body);
     }
 
     return statusCode;
@@ -321,6 +405,28 @@ static int sendJson(struct mg_connection *conn, int statusCode,
                     const char *statusText, const char *body)
 {
     return sendJsonWithCookie(conn, statusCode, statusText, body, NULL);
+}
+
+static int healthHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0 &&
+        strcmp(request->request_method, "HEAD") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"status\":\"error\",\"error\":\"GET or HEAD required\"}");
+    }
+
+    if (!isDatabaseHealthy())
+    {
+        return sendJson(conn, 503, "Service Unavailable",
+                        "{\"status\":\"degraded\",\"service\":\"queueless\",\"db\":\"error\"}");
+    }
+
+    return sendJson(conn, 200, "OK",
+                    "{\"status\":\"ok\",\"service\":\"queueless\",\"db\":\"ok\"}");
 }
 
 /* ---------- Auth configuration & session helpers ---------- */
@@ -880,10 +986,12 @@ static int loginHandler(struct mg_connection *conn, void *cbdata)
     jsonEscapeString(user.name, escName, sizeof(escName));
     jsonEscapeString(user.email, escEmail, sizeof(escEmail));
 
-    char cookieHeader[200];
+    char cookieHeader[224];
     snprintf(cookieHeader, sizeof(cookieHeader),
-             "ql_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d",
-             rawSession, SESSION_TTL_SECONDS);
+             "ql_session=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=%d",
+             rawSession,
+             isSecureCookieEnabled(conn) ? "; Secure" : "",
+             SESSION_TTL_SECONDS);
 
     char response[768];
     snprintf(response, sizeof(response),
@@ -922,9 +1030,14 @@ static int logoutHandler(struct mg_connection *conn, void *cbdata)
     if (hadUser)
         appendAuditLog(user.email, "logout", "", "", "Signed out");
 
+    char clearCookie[128];
+    snprintf(clearCookie, sizeof(clearCookie),
+             "ql_session=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0",
+             isSecureCookieEnabled(conn) ? "; Secure" : "");
+
     return sendJsonWithCookie(conn, 200, "OK",
                               "{\"success\":true,\"message\":\"Signed out\"}",
-                              "ql_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+                              clearCookie);
 }
 
 /* GET /api/auth/me — Current user + their own tokens */
@@ -2493,36 +2606,75 @@ static void seedAdminFromEnv(void)
     memset(hash, 0, sizeof(hash));
 }
 
+static int resolveListenPort(char *outPort, size_t outSize)
+{
+    const char *raw = getenv("PORT");
+    if (raw == NULL || raw[0] == '\0')
+        raw = getenv("QUEUELESS_PORT");
+    if (raw == NULL || raw[0] == '\0')
+        raw = "8080";
+
+    char *endPtr = NULL;
+    errno = 0;
+    long val = strtol(raw, &endPtr, 10);
+    if (errno != 0 || endPtr == raw || *endPtr != '\0' || val < 1 || val > 65535)
+    {
+        fprintf(stderr, "Invalid port configuration: %s (expected 1..65535)\n", raw);
+        return 0;
+    }
+
+    snprintf(outPort, outSize, "%ld", val);
+    return 1;
+}
+
 int main(void)
 {
+    /* Flush logs line-by-line for Docker, Render, Railway, and systemd */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+
+    signal(SIGINT, handleShutdownSignal);
+    signal(SIGTERM, handleShutdownSignal);
+
     if (!initializeQueue())
     {
-        printf("QueueLess database initialization failed!\n");
+        fprintf(stderr, "QueueLess database initialization failed!\n");
         return 1;
     }
 
     if (!initCanteenModule())
     {
-        printf("Canteen intelligence module initialization failed!\n");
+        fprintf(stderr, "Canteen intelligence module initialization failed!\n");
         return 1;
     }
 
     if (!loadOrCreateSigningSecret(signingSecret, sizeof(signingSecret)))
     {
-        printf("Failed to initialize ticket signing secret!\n");
+        fprintf(stderr, "Failed to initialize ticket signing secret!\n");
         return 1;
     }
 
     seedAdminFromEnv();
     initWsLock();
 
-    const char *port = getenv("QUEUELESS_PORT");
-    if (port == NULL || port[0] == '\0')
-        port = "8080";
+    char port[16];
+    if (!resolveListenPort(port, sizeof(port)))
+        return 1;
+
+    const char *host = getenv("QUEUELESS_HOST");
+    char listenAddr[96];
+    if (host != NULL && host[0] != '\0')
+        snprintf(listenAddr, sizeof(listenAddr), "%s:%s", host, port);
+    else
+        snprintf(listenAddr, sizeof(listenAddr), "%s", port);
+
+    const char *staticDir = getenv("QUEUELESS_STATIC_DIR");
+    if (staticDir == NULL || staticDir[0] == '\0')
+        staticDir = "frontend";
 
     const char *options[] = {
-        "listening_ports", port,
-        "document_root", "frontend",
+        "listening_ports", listenAddr,
+        "document_root", staticDir,
         "index_files", "index.html",
         "enable_directory_listing", "no",
         NULL
@@ -2534,9 +2686,12 @@ int main(void)
     struct mg_context *ctx = mg_start(&callbacks, NULL, options);
     if (ctx == NULL)
     {
-        printf("Failed to start QueueLess server on port %s!\n", port);
+        fprintf(stderr, "Failed to start QueueLess server on %s!\n", listenAddr);
         return 1;
     }
+
+    /* Health check API (used by Docker / Render / Railway / uptime monitors) */
+    mg_set_request_handler(ctx, "/api/health", healthHandler, NULL);
 
     /* Auth APIs */
     mg_set_request_handler(ctx, "/api/auth/register", registerHandler, NULL);
@@ -2579,25 +2734,59 @@ int main(void)
                              wsCloseHandler,
                              NULL);
 
+    int headless = isHeadlessMode();
     printf("\n==============================================\n");
     printf("           QUEUELESS WEB SERVER\n");
     printf("==============================================\n");
     printf("Server Status  : RUNNING\n");
-    printf("Student Site   : http://localhost:%s\n", port);
-    printf("Staff Panel    : http://localhost:%s/staff.html\n", port);
-    printf("Admin Analytics: http://localhost:%s/admin.html\n", port);
-    printf("Live Updates   : ws://localhost:%s/ws\n", port);
+    printf("Bind Address   : %s\n", listenAddr);
+#ifdef QUEUELESS_USE_PG
+    printf("DB Engine      : PostgreSQL (libpq)\n");
+#else
+    printf("DB Engine      : SQLite\n");
+#endif
+    printf("Database Path  : %s\n", getDatabasePath());
+    printf("Static Dir     : %s\n", staticDir);
+    printf("Health Check   : /api/health\n");
     printf("Staff Auth     : %s\n",
            isStaffAuthEnabled() ? "ENABLED" : "LOCAL DEV MODE");
     printf("Require Login  : %s\n",
            isRequireAuthEnabled() ? "YES" : "OPTIONAL");
+    printf("Secure Cookies : %s\n",
+           isSecureCookieEnabled(NULL) ? "FORCED" : "AUTO (X-Forwarded-Proto)");
+    printf("Mode           : %s\n", headless ? "HEADLESS (SIGTERM/SIGINT)" : "INTERACTIVE");
     printf("==============================================\n");
-    printf("\nPress ENTER to stop the server...\n");
-    fflush(stdout);
 
-    getchar();
+    if (headless && !isStaffAuthEnabled())
+    {
+        fprintf(stderr,
+                "WARNING: Running headless with NO staff auth configured! "
+                "Set QUEUELESS_ADMIN_EMAIL + QUEUELESS_ADMIN_PASSWORD or QUEUELESS_STAFF_KEY.\n");
+    }
+
+    if (headless)
+    {
+        while (keepRunning)
+        {
+#ifdef _WIN32
+            Sleep(200);
+#else
+            struct timespec ts = { 0, 200000000L };
+            nanosleep(&ts, NULL);
+#endif
+        }
+    }
+    else
+    {
+        printf("\nPress ENTER to stop the server...\n");
+        fflush(stdout);
+        getchar();
+    }
 
     mg_stop(ctx);
-    printf("\nQueueLess server stopped.\n");
+#ifdef QUEUELESS_USE_PG
+    pgClose();
+#endif
+    printf("\nQueueLess server stopped gracefully.\n");
     return 0;
 }
