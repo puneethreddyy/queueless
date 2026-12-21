@@ -1,31 +1,579 @@
+/* ==========================================================
+   QueueLess — Phase 2 Student Dashboard Logic
+   Connects cleanly to:
+     - POST /api/join
+     - GET  /api/status?token=QL001
+     - POST /api/cancel?token=QL001
+   ========================================================== */
 
-async function joinQueue() {
+const STORAGE_KEY = "queueless_active_token_v1";
+const TOKEN_REGEX = /^QL\d{3,}$/;
+
+const elements = {
+    menuToggle: document.getElementById("menuToggle"),
+    navLinks: document.getElementById("navLinks"),
+
+    heroJoinBtn: document.getElementById("heroJoinBtn"),
+    joinQueueBtn: document.getElementById("joinQueueBtn"),
+    statusForm: document.getElementById("statusForm"),
+    tokenInput: document.getElementById("tokenInput"),
+    checkStatusBtn: document.getElementById("checkStatusBtn"),
+    inputErrorHint: document.getElementById("inputErrorHint"),
+
+    savedTokenBar: document.getElementById("savedTokenBar"),
+    savedTokenText: document.getElementById("savedTokenText"),
+    clearSavedBtn: document.getElementById("clearSavedBtn"),
+
+    /* Hero ticket card */
+    heroCardLabel: document.getElementById("heroCardLabel"),
+    heroCardBadge: document.getElementById("heroCardBadge"),
+    heroCardToken: document.getElementById("heroCardToken"),
+    heroCardSubtitle: document.getElementById("heroCardSubtitle"),
+    heroCardPosition: document.getElementById("heroCardPosition"),
+    heroCardAhead: document.getElementById("heroCardAhead"),
+    heroCardWait: document.getElementById("heroCardWait"),
+    heroProgressLabel: document.getElementById("heroProgressLabel"),
+    heroProgressPercent: document.getElementById("heroProgressPercent"),
+    heroProgressTrack: document.getElementById("heroProgressTrack"),
+    heroProgressFill: document.getElementById("heroProgressFill"),
+
+    /* Dashboard right panel */
+    emptyState: document.getElementById("emptyState"),
+    tokenPanel: document.getElementById("tokenPanel"),
+    panelToken: document.getElementById("panelToken"),
+    copyTokenBtn: document.getElementById("copyTokenBtn"),
+    panelStatusBadge: document.getElementById("panelStatusBadge"),
+    panelMessage: document.getElementById("panelMessage"),
+    statPosition: document.getElementById("statPosition"),
+    statAhead: document.getElementById("statAhead"),
+    statWait: document.getElementById("statWait"),
+    panelProgressText: document.getElementById("panelProgressText"),
+    panelProgressPercent: document.getElementById("panelProgressPercent"),
+    panelProgressTrack: document.getElementById("panelProgressTrack"),
+    panelProgressFill: document.getElementById("panelProgressFill"),
+    panelProgressNote: document.getElementById("panelProgressNote"),
+    lastCheckedText: document.getElementById("lastCheckedText"),
+    refreshStatusBtn: document.getElementById("refreshStatusBtn"),
+    cancelTokenBtn: document.getElementById("cancelTokenBtn"),
+    cancelConfirmBanner: document.getElementById("cancelConfirmBanner"),
+    confirmTokenLabel: document.getElementById("confirmTokenLabel"),
+    confirmCancelBtn: document.getElementById("confirmCancelBtn"),
+    dismissCancelBtn: document.getElementById("dismissCancelBtn"),
+
+    /* Connection indicator + toasts */
+    connectionIndicator: document.getElementById("connectionIndicator"),
+    connectionText: document.getElementById("connectionText"),
+    toastContainer: document.getElementById("toastContainer")
+};
+
+let currentTokenData = null;
+let isBusy = false;
+
+/* ---------- Storage helpers ---------- */
+function loadSavedMeta() {
     try {
-        const response = await fetch("/api/join", {
-            method: "POST"
-        });
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.token === "string" && TOKEN_REGEX.test(parsed.token)) {
+            return {
+                token: parsed.token,
+                initialAhead: Number.isInteger(parsed.initialAhead) && parsed.initialAhead >= 0
+                    ? parsed.initialAhead
+                    : null
+            };
+        }
+    } catch {
+        // Ignore corrupted storage
+    }
+    return null;
+}
 
+function saveTokenMeta(token, peopleAhead) {
+    const existing = loadSavedMeta();
+    let initialAhead = peopleAhead;
+
+    // Keep the highest observed initialAhead for the same token so progress moves forward cleanly
+    if (existing && existing.token === token && existing.initialAhead !== null) {
+        initialAhead = Math.max(existing.initialAhead, peopleAhead);
+    }
+
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, initialAhead }));
+    } catch {
+        // Storage might be disabled in private mode
+    }
+
+    updateSavedBar(token);
+    return initialAhead;
+}
+
+function clearSavedMeta() {
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+    } catch {
+        // Ignore
+    }
+    updateSavedBar(null);
+}
+
+function updateSavedBar(token) {
+    if (token) {
+        elements.savedTokenText.textContent = token;
+        elements.savedTokenBar.classList.remove("hidden");
+    } else {
+        elements.savedTokenText.textContent = "";
+        elements.savedTokenBar.classList.add("hidden");
+    }
+}
+
+/* ---------- UI feedback helpers ---------- */
+function setConnectionState(state) {
+    elements.connectionIndicator.classList.remove("online", "offline");
+    if (state === "online") {
+        elements.connectionIndicator.classList.add("online");
+        elements.connectionText.textContent = "Server connected";
+    } else if (state === "offline") {
+        elements.connectionIndicator.classList.add("offline");
+        elements.connectionText.textContent = "Server unreachable";
+    } else {
+        elements.connectionText.textContent = "Ready";
+    }
+}
+
+function showToast(title, message, type = "info") {
+    const toast = document.createElement("div");
+    toast.className = "toast toast-" + type;
+    toast.setAttribute("role", "status");
+
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const body = document.createElement("div");
+    body.className = "toast-body";
+
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+
+    const span = document.createElement("span");
+    span.textContent = message;
+
+    body.appendChild(strong);
+    body.appendChild(span);
+    toast.appendChild(dot);
+    toast.appendChild(body);
+    elements.toastContainer.appendChild(toast);
+
+    window.setTimeout(() => {
+        toast.style.opacity = "0";
+        toast.style.transform = "translateY(8px)";
+        toast.style.transition = "opacity 0.25s ease, transform 0.25s ease";
+        window.setTimeout(() => toast.remove(), 260);
+    }, 3800);
+}
+
+function setInputError(message) {
+    elements.inputErrorHint.textContent = message || "";
+    elements.inputErrorHint.classList.toggle("error", Boolean(message));
+}
+
+function setBusy(busy, activeLabel) {
+    isBusy = busy;
+    elements.joinQueueBtn.disabled = busy;
+    elements.heroJoinBtn.disabled = busy;
+    elements.checkStatusBtn.disabled = busy;
+    elements.refreshStatusBtn.disabled = busy;
+    elements.cancelTokenBtn.disabled = busy || !currentTokenData || currentTokenData.status !== "waiting";
+    elements.confirmCancelBtn.disabled = busy;
+
+    const joinLabel = elements.joinQueueBtn.querySelector(".btn-label");
+    if (joinLabel) {
+        joinLabel.textContent = busy && activeLabel === "join"
+            ? "Generating token..."
+            : "Generate Queue Token";
+    }
+    elements.checkStatusBtn.textContent = busy && activeLabel === "check" ? "..." : "Check";
+    elements.refreshStatusBtn.textContent = busy && activeLabel === "refresh" ? "Refreshing..." : "Refresh Status";
+}
+
+function formatTimeNow() {
+    return new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+    });
+}
+
+function normalizeToken(raw) {
+    return String(raw || "").trim().toUpperCase();
+}
+
+function computeProgress(status, peopleAhead, initialAhead) {
+    if (status === "served") {
+        return {
+            percent: 100,
+            label: "Completed",
+            note: "This token has been served."
+        };
+    }
+
+    if (status === "cancelled") {
+        return {
+            percent: 0,
+            label: "Cancelled",
+            note: "This token was cancelled and no longer holds a spot in line."
+        };
+    }
+
+    if (peopleAhead === 0) {
+        return {
+            percent: 95,
+            label: "You're next in line!",
+            note: "Head to the counter — there are no waiting tokens ahead of you."
+        };
+    }
+
+    if (initialAhead !== null && initialAhead > 0) {
+        const ratio = (initialAhead - peopleAhead) / initialAhead;
+        const clamped = Math.max(8, Math.min(90, Math.round(ratio * 100)));
+        const moved = Math.max(0, initialAhead - peopleAhead);
+        return {
+            percent: clamped,
+            label: moved > 0 ? `${moved} ahead served/cancelled` : "Waiting in queue",
+            note: `Started with ${initialAhead} ahead. Calculated at 3 minutes per waiting person ahead.`
+        };
+    }
+
+    return {
+        percent: 10,
+        label: "Waiting in queue",
+        note: "Calculated using 3 minutes average service time per person ahead."
+    };
+}
+
+function applyBadge(el, status) {
+    el.classList.remove("badge-waiting", "badge-served", "badge-cancelled");
+    if (status === "waiting") {
+        el.classList.add("badge-waiting");
+        el.textContent = "Waiting";
+    } else if (status === "served") {
+        el.classList.add("badge-served");
+        el.textContent = "Served";
+    } else {
+        el.classList.add("badge-cancelled");
+        el.textContent = "Cancelled";
+    }
+}
+
+function applyProgressBar(fillEl, trackEl, percent, status) {
+    fillEl.style.width = percent + "%";
+    fillEl.classList.remove("is-served", "is-cancelled");
+    if (status === "served") fillEl.classList.add("is-served");
+    if (status === "cancelled") fillEl.classList.add("is-cancelled");
+    trackEl.setAttribute("aria-valuenow", String(percent));
+}
+
+/* ---------- Render Functions ---------- */
+function renderTokenData(data, initialAhead) {
+    currentTokenData = data;
+
+    const isWaiting = data.status === "waiting";
+    const positionText = isWaiting ? "#" + (data.peopleAhead + 1) : "—";
+    const aheadText = isWaiting ? String(data.peopleAhead) : "0";
+    const waitText = isWaiting ? data.estimatedWait + " min" : "—";
+    const progress = computeProgress(data.status, data.peopleAhead, initialAhead);
+
+    // Dashboard right panel
+    elements.emptyState.classList.add("hidden");
+    elements.tokenPanel.classList.remove("hidden");
+    elements.cancelConfirmBanner.classList.add("hidden");
+
+    elements.panelToken.textContent = data.token;
+    elements.confirmTokenLabel.textContent = data.token;
+    applyBadge(elements.panelStatusBadge, data.status);
+
+    if (data.status === "waiting") {
+        elements.panelMessage.textContent = data.peopleAhead === 0
+            ? "You are first in line! Please stay ready."
+            : `There ${data.peopleAhead === 1 ? "is 1 person" : `are ${data.peopleAhead} people`} waiting ahead of you.`;
+    } else if (data.status === "served") {
+        elements.panelMessage.textContent = "Your token has already been called and marked as served.";
+    } else {
+        elements.panelMessage.textContent = "This token has been cancelled. You can join again anytime.";
+    }
+
+    elements.statPosition.textContent = positionText;
+    elements.statAhead.textContent = aheadText;
+    elements.statWait.textContent = waitText;
+    elements.panelProgressText.textContent = progress.label;
+    elements.panelProgressPercent.textContent = progress.percent + "%";
+    elements.panelProgressNote.textContent = progress.note;
+    applyProgressBar(elements.panelProgressFill, elements.panelProgressTrack, progress.percent, data.status);
+    elements.lastCheckedText.textContent = formatTimeNow();
+    elements.cancelTokenBtn.disabled = !isWaiting;
+
+    // Mirror active token into Hero ticket card
+    elements.heroCardLabel.textContent = "YOUR LIVE TOKEN";
+    elements.heroCardToken.textContent = data.token;
+    applyBadge(elements.heroCardBadge, data.status);
+    elements.heroCardSubtitle.textContent = data.status === "waiting"
+        ? (data.peopleAhead === 0 ? "You are next at the counter" : "Tracking your active spot")
+        : (data.status === "served" ? "Completed — thank you!" : "Cancelled ticket");
+    elements.heroCardPosition.textContent = positionText;
+    elements.heroCardAhead.textContent = isWaiting ? String(data.peopleAhead).padStart(2, "0") : "00";
+    elements.heroCardWait.textContent = waitText;
+    elements.heroProgressLabel.textContent = progress.label;
+    elements.heroProgressPercent.textContent = progress.percent + "%";
+    applyProgressBar(elements.heroProgressFill, elements.heroProgressTrack, progress.percent, data.status);
+
+    elements.tokenInput.value = data.token;
+}
+
+function resetHeroPreview() {
+    currentTokenData = null;
+    elements.tokenPanel.classList.add("hidden");
+    elements.emptyState.classList.remove("hidden");
+    elements.cancelConfirmBanner.classList.add("hidden");
+
+    elements.heroCardLabel.textContent = "SAMPLE DIGITAL TICKET";
+    elements.heroCardToken.textContent = "QL001";
+    elements.heroCardBadge.classList.remove("badge-served", "badge-cancelled");
+    elements.heroCardBadge.classList.add("badge-waiting");
+    elements.heroCardBadge.textContent = "Ready";
+    elements.heroCardSubtitle.textContent = "Join the queue to receive your real token";
+    elements.heroCardPosition.textContent = "#01";
+    elements.heroCardAhead.textContent = "00";
+    elements.heroCardWait.textContent = "0 min";
+    elements.heroProgressLabel.textContent = "Queue Progress";
+    elements.heroProgressPercent.textContent = "0%";
+    applyProgressBar(elements.heroProgressFill, elements.heroProgressTrack, 0, "waiting");
+}
+
+/* ---------- API Actions ---------- */
+async function joinQueue(scrollToDashboard = false) {
+    if (isBusy) return;
+    setInputError("");
+    setBusy(true, "join");
+
+    try {
+        const response = await fetch("/api/join", { method: "POST" });
         const data = await response.json();
+        setConnectionState("online");
 
-        if (data.success) {
-            alert(
-                "Congratulations!\n\n" +
-                "Your QueueLess Token: " + data.token +
-                "\nToken Number: " + data.number
-            );
-        } else {
-            alert("Could not generate token: " + data.error);
+        if (!response.ok || !data.success) {
+            showToast("Could not join queue", data.error || "Please try again.", "error");
+            return;
+        }
+
+        const initialAhead = saveTokenMeta(data.token, data.peopleAhead);
+        renderTokenData(data, initialAhead);
+
+        showToast(
+            `Token ${data.token} generated!`,
+            `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · Est. wait ${data.estimatedWait} min`,
+            "success"
+        );
+
+        if (scrollToDashboard) {
+            document.getElementById("dashboard").scrollIntoView({ behavior: "smooth" });
         }
     } catch (error) {
-        alert("Unable to connect to QueueLess server!");
-        console.error(error);
+        console.error("Join Queue Error:", error);
+        setConnectionState("offline");
+        showToast("Connection error", "Unable to reach the QueueLess server on localhost.", "error");
+    } finally {
+        setBusy(false);
     }
 }
 
-function checkQueue() {
-    const token = prompt("Enter your token number (example: QL001):");
+async function checkQueue(explicitToken, options = {}) {
+    const { silent = false, source = "check" } = options;
+    const token = normalizeToken(explicitToken !== undefined ? explicitToken : elements.tokenInput.value);
 
-    if (token && token.trim() !== "") {
-        alert("Queue status checking will be connected next!");
+    if (!token) {
+        setInputError("Please enter a token ID like QL001.");
+        if (!silent) showToast("Token required", "Enter a token like QL001 to check status.", "error");
+        return;
+    }
+
+    if (!TOKEN_REGEX.test(token)) {
+        setInputError("Invalid format. Use QL followed by at least 3 digits (example: QL001).");
+        if (!silent) showToast("Invalid format", "Example valid format: QL001", "error");
+        return;
+    }
+
+    if (isBusy) return;
+    setInputError("");
+    setBusy(true, source);
+
+    try {
+        const response = await fetch("/api/status?token=" + encodeURIComponent(token));
+        const data = await response.json();
+        setConnectionState("online");
+
+        if (!response.ok || !data.success) {
+            if (silent && response.status === 404) {
+                clearSavedMeta();
+                resetHeroPreview();
+                return;
+            }
+            const errMsg = data.error || "Unable to find token.";
+            setInputError(errMsg);
+            showToast("Status check failed", errMsg, "error");
+            return;
+        }
+
+        const initialAhead = data.status === "waiting"
+            ? saveTokenMeta(data.token, data.peopleAhead)
+            : (loadSavedMeta()?.token === data.token ? loadSavedMeta().initialAhead : null);
+
+        if (data.status !== "waiting" && loadSavedMeta()?.token === data.token) {
+            updateSavedBar(data.token);
+        }
+
+        renderTokenData(data, initialAhead);
+
+        if (!silent) {
+            const toastType = data.status === "waiting" ? "success" : (data.status === "served" ? "info" : "error");
+            const desc = data.status === "waiting"
+                ? `Position #${data.peopleAhead + 1} · ${data.peopleAhead} ahead · ${data.estimatedWait} min wait`
+                : `Status: ${data.status.charAt(0).toUpperCase() + data.status.slice(1)}`;
+            showToast(`Token ${data.token}`, desc, toastType);
+        }
+    } catch (error) {
+        console.error("Check Status Error:", error);
+        setConnectionState("offline");
+        if (!silent) {
+            showToast("Connection error", "Unable to reach the QueueLess server.", "error");
+        }
+    } finally {
+        setBusy(false);
     }
 }
+
+async function cancelActiveToken() {
+    if (!currentTokenData || isBusy) return;
+
+    const token = currentTokenData.token;
+    setBusy(true, "cancel");
+
+    try {
+        const response = await fetch("/api/cancel?token=" + encodeURIComponent(token), {
+            method: "POST"
+        });
+        const data = await response.json();
+        setConnectionState("online");
+
+        if (!response.ok || !data.success) {
+            elements.cancelConfirmBanner.classList.add("hidden");
+            showToast("Could not cancel token", data.error || "Token status may have changed.", "error");
+            await checkQueue(token, { silent: true, source: "refresh" });
+            return;
+        }
+
+        elements.cancelConfirmBanner.classList.add("hidden");
+        renderTokenData({
+            token: data.token,
+            number: data.number,
+            status: "cancelled",
+            peopleAhead: 0,
+            estimatedWait: 0
+        }, null);
+
+        showToast(`Token ${data.token} cancelled`, "Your spot has been released for the next person.", "info");
+    } catch (error) {
+        console.error("Cancel Token Error:", error);
+        setConnectionState("offline");
+        showToast("Connection error", "Unable to reach the QueueLess server.", "error");
+    } finally {
+        setBusy(false);
+    }
+}
+
+async function copyTokenToClipboard() {
+    if (!currentTokenData) return;
+    try {
+        await navigator.clipboard.writeText(currentTokenData.token);
+        showToast("Copied!", `${currentTokenData.token} copied to clipboard.`, "success");
+    } catch {
+        showToast("Copy failed", "Please select and copy the token manually.", "error");
+    }
+}
+
+/* ---------- Event Listeners ---------- */
+function bindEvents() {
+    // Mobile menu toggle
+    elements.menuToggle.addEventListener("click", () => {
+        const isOpen = elements.navLinks.classList.toggle("open");
+        elements.menuToggle.setAttribute("aria-expanded", String(isOpen));
+    });
+
+    elements.navLinks.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+            elements.navLinks.classList.remove("open");
+            elements.menuToggle.setAttribute("aria-expanded", "false");
+        });
+    });
+
+    // Join buttons
+    elements.heroJoinBtn.addEventListener("click", () => joinQueue(true));
+    elements.joinQueueBtn.addEventListener("click", () => joinQueue(false));
+
+    // Check status form
+    elements.statusForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        checkQueue(elements.tokenInput.value, { silent: false, source: "check" });
+    });
+
+    elements.tokenInput.addEventListener("input", () => {
+        if (elements.inputErrorHint.textContent) {
+            setInputError("");
+        }
+    });
+
+    // Refresh & Copy
+    elements.refreshStatusBtn.addEventListener("click", () => {
+        if (currentTokenData) {
+            checkQueue(currentTokenData.token, { silent: false, source: "refresh" });
+        }
+    });
+
+    elements.copyTokenBtn.addEventListener("click", copyTokenToClipboard);
+
+    // Cancel inline confirmation
+    elements.cancelTokenBtn.addEventListener("click", () => {
+        if (currentTokenData && currentTokenData.status === "waiting") {
+            elements.cancelConfirmBanner.classList.remove("hidden");
+        }
+    });
+
+    elements.dismissCancelBtn.addEventListener("click", () => {
+        elements.cancelConfirmBanner.classList.add("hidden");
+    });
+
+    elements.confirmCancelBtn.addEventListener("click", cancelActiveToken);
+
+    // Clear saved device token
+    elements.clearSavedBtn.addEventListener("click", () => {
+        clearSavedMeta();
+        elements.tokenInput.value = "";
+        setInputError("");
+        resetHeroPreview();
+        showToast("Cleared", "Saved token removed from this browser.", "info");
+    });
+}
+
+/* ---------- Boot ---------- */
+function init() {
+    bindEvents();
+
+    const saved = loadSavedMeta();
+    if (saved) {
+        updateSavedBar(saved.token);
+        elements.tokenInput.value = saved.token;
+        checkQueue(saved.token, { silent: true, source: "refresh" });
+    }
+}
+
+init();
