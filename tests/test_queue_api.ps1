@@ -58,13 +58,21 @@ function Invoke-Api($method, $url, $jsonBody = $null, $headers = $null) {
     }
 }
 
-function Start-TestServer($dbPath, $staffKey = "") {
+function Start-TestServer($dbPath, $staffKey = "", $extraEnv = $null) {
     $env:QUEUELESS_DB_PATH = $dbPath
     $env:QUEUELESS_PORT = "$Port"
     if ([string]::IsNullOrEmpty($staffKey)) {
         Remove-Item Env:QUEUELESS_STAFF_KEY -ErrorAction SilentlyContinue
     } else {
         $env:QUEUELESS_STAFF_KEY = $staffKey
+    }
+    Remove-Item Env:QUEUELESS_REQUIRE_AUTH -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_ADMIN_EMAIL -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+    if ($null -ne $extraEnv) {
+        foreach ($ek in $extraEnv.Keys) {
+            Set-Item -Path "Env:$ek" -Value $extraEnv[$ek]
+        }
     }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $serverExe
@@ -367,8 +375,71 @@ try {
     $badKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = "wrong-key" }
     $goodKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = $staffKey }
     Assert-True ($uQueue.Status -eq 401 -and $uCall.Status -eq 401 -and $uServe.Status -eq 401 -and $uSkip.Status -eq 401 -and $uPause.Status -eq 401 -and $uResume.Status -eq 401 -and $uCounters.Status -eq 401) "P3/P5 unauthenticated staff endpoints -> 401" "q=$($uQueue.Status) c=$($uCall.Status) sv=$($uServe.Status) sk=$($uSkip.Status) p=$($uPause.Status) r=$($uResume.Status) ctr=$($uCounters.Status)"
+    $uAnalytics = Invoke-Api "GET" "$baseUrl/api/analytics"
+    Assert-True ($uAnalytics.Status -eq 401) "P7 unauthenticated GET /api/analytics -> 401" $uAnalytics.Body
     Assert-True ($badKey.Status -eq 401) "P3 wrong X-Staff-Key -> 401" $badKey.Body
     Assert-True ($goodKey.Status -eq 200 -and $goodKey.Json.authRequired -eq $true) "P3 valid X-Staff-Key -> 200 authRequired=true" $goodKey.Body
+
+    # Phase 7: Accounts, RBAC, token ownership, HMAC ticket verify, analytics & audit logs
+    Write-Host "`n--- PHASE 7: Auth, Ownership, Ticket Verification, Analytics & Audit Logs ---"
+    Stop-TestServer $serverProc
+    $serverProc = $null
+    $serverProc = Start-TestServer $testDb "" @{
+        "QUEUELESS_REQUIRE_AUTH" = "1"
+        "QUEUELESS_ADMIN_EMAIL" = "staff@campus.edu"
+        "QUEUELESS_ADMIN_PASSWORD" = "StaffPass!234"
+    }
+
+    # Anonymous join blocked when REQUIRE_AUTH=1
+    $anonJoin = Invoke-Api "POST" "$baseUrl/api/join?service=admin"
+    Assert-True ($anonJoin.Status -eq 401) "P7 anonymous join blocked when REQUIRE_AUTH=1 -> 401" $anonJoin.Body
+
+    # Register two student accounts (role forced to student even if payload attempts staff)
+    $regA = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Alice Student","email":"alice@campus.edu","password":"Password!123","role":"staff"}'
+    $regB = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Bob Student","email":"bob@campus.edu","password":"Password!456"}'
+    $dupReg = Invoke-Api "POST" "$baseUrl/api/auth/register" '{"name":"Alice Dup","email":"alice@campus.edu","password":"Password!789"}'
+    Assert-True ($regA.Status -eq 201 -and $regA.Json.user.role -eq "student" -and -not ($regA.Body -match "password_hash")) "P7 register forces student role and hides hash" $regA.Body
+    Assert-True ($regB.Status -eq 201 -and $regB.Json.sessionToken) "P7 register second student Bob -> 201" $regB.Body
+    Assert-True ($dupReg.Status -eq 409) "P7 duplicate email -> 409" $dupReg.Body
+
+    $hdrA = @{ "Authorization" = "Bearer $($regA.Json.sessionToken)" }
+    $hdrB = @{ "Authorization" = "Bearer $($regB.Json.sessionToken)" }
+
+    # Student Alice joins AD001, receives HMAC verifyCode; Bob CANNOT cancel Alice's token (403); student CANNOT view analytics (401)
+    $joinA = Invoke-Api "POST" "$baseUrl/api/join?service=admin" $null $hdrA
+    $bobCancelA = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($joinA.Json.token)" $null $hdrB
+    $stuAnalytics = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrA
+    Assert-True ($joinA.Status -eq 200 -and $joinA.Json.verifyCode.Length -eq 8) "P7 Alice joins admin token with 8-char HMAC verifyCode" $joinA.Body
+    Assert-True ($bobCancelA.Status -eq 403) "P7 Bob blocked from cancelling Alice's token -> 403" $bobCancelA.Body
+    Assert-True ($stuAnalytics.Status -eq 401) "P7 student blocked from /api/analytics -> 401" $stuAnalytics.Body
+
+    # Ticket HMAC verification: valid code passes, tampered code fails
+    $verGood = Invoke-Api "GET" "$baseUrl/api/verify?token=$($joinA.Json.token)&sig=$($joinA.Json.verifyCode)"
+    $verBad = Invoke-Api "GET" "$baseUrl/api/verify?token=$($joinA.Json.token)&sig=DEADBEEF"
+    Assert-True ($verGood.Status -eq 200 -and $verGood.Json.valid -eq $true) "P7 HMAC ticket verify valid -> true" $verGood.Body
+    Assert-True ($verBad.Status -eq 200 -and $verBad.Json.valid -eq $false) "P7 HMAC ticket verify tampered -> false" $verBad.Body
+
+    # Owner Alice can view /api/auth/me with AD001 and cancel her own token
+    $meA = Invoke-Api "GET" "$baseUrl/api/auth/me" $null $hdrA
+    $aliceCancel = Invoke-Api "POST" "$baseUrl/api/cancel?token=$($joinA.Json.token)" $null $hdrA
+    Assert-True ($meA.Status -eq 200 -and $meA.Json.myTokens.Count -ge 1 -and $meA.Json.myTokens[0].token -eq $joinA.Json.token) "P7 /api/auth/me lists Alice's token" $meA.Body
+    Assert-True ($aliceCancel.Status -eq 200 -and $aliceCancel.Json.status -eq "cancelled") "P7 Alice cancels her own token -> 200" $aliceCancel.Body
+
+    # Staff login (seeded from env) can access /api/analytics and audit logs; logout invalidates session
+    $badLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"wrong"}'
+    $staffLogin = Invoke-Api "POST" "$baseUrl/api/auth/login" '{"email":"staff@campus.edu","password":"StaffPass!234"}'
+    $hdrStaff = @{ "Authorization" = "Bearer $($staffLogin.Json.sessionToken)" }
+    $analyticsOk = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
+    $logoutStaff = Invoke-Api "POST" "$baseUrl/api/auth/logout" $null $hdrStaff
+    $afterLogout = Invoke-Api "GET" "$baseUrl/api/analytics" $null $hdrStaff
+    Assert-True ($badLogin.Status -eq 401) "P7 bad staff password -> 401" $badLogin.Body
+    Assert-True ($staffLogin.Status -eq 200 -and $staffLogin.Json.user.role -eq "staff") "P7 seeded staff login -> 200 role=staff" $staffLogin.Body
+    Assert-True ($analyticsOk.Status -eq 200 -and $analyticsOk.Json.auditLogs.Count -ge 5 -and $analyticsOk.Json.hourly.Count -eq 24) "P7 /api/analytics returns 24 hourly buckets and audit logs" "logs=$($analyticsOk.Json.auditLogs.Count) hourly=$($analyticsOk.Json.hourly.Count)"
+    Assert-True ($logoutStaff.Status -eq 200 -and $afterLogout.Status -eq 401) "P7 logout invalidates staff session -> 401" "logout=$($logoutStaff.Status) after=$($afterLogout.Status)"
+
+    # Verify passwords in SQLite are salted PBKDF2 hashes, never plaintext
+    $dbPw = (& sqlite3.exe $testDb "SELECT password_hash FROM users WHERE email = 'alice@campus.edu';").Trim()
+    Assert-True ($dbPw -match '^pbkdf2_sha256\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$') "P7 SQLite password stored as salted PBKDF2-SHA256 (100k iter)" $dbPw
 
     # Bonus: Backward compatibility check on a COPY of the real existing database
     Write-Host "`n--- BONUS: Backward compatibility with existing database/queueless.db (via copy) ---"
@@ -402,6 +473,9 @@ try {
     Remove-Item Env:QUEUELESS_DB_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:QUEUELESS_PORT -ErrorAction SilentlyContinue
     Remove-Item Env:QUEUELESS_STAFF_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_REQUIRE_AUTH -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_ADMIN_EMAIL -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_ADMIN_PASSWORD -ErrorAction SilentlyContinue
     Remove-Item $testDb -ErrorAction SilentlyContinue
     Remove-Item $copyDb -ErrorAction SilentlyContinue
 }

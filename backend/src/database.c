@@ -1,8 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sqlite3.h>
 #include "database.h"
+#include "crypto.h"
 
 #define DEFAULT_DATABASE_PATH "database/queueless.db"
 #define SQLITE_BUSY_TIMEOUT_MS 3000
@@ -201,6 +203,60 @@ int initDatabase(void)
         return 0;
     }
 
+    const char *usersSql =
+        "CREATE TABLE IF NOT EXISTS users ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "name TEXT NOT NULL,"
+        "email TEXT NOT NULL UNIQUE,"
+        "password_hash TEXT NOT NULL,"
+        "role TEXT NOT NULL DEFAULT 'student',"
+        "created_at INTEGER NOT NULL);";
+
+    if (sqlite3_exec(db, usersSql, NULL, NULL, &errorMessage) != SQLITE_OK)
+    {
+        printf("SQL error (users): %s\n",
+               errorMessage ? errorMessage : "unknown");
+        sqlite3_free(errorMessage);
+        sqlite3_close(db);
+        return 0;
+    }
+
+    const char *sessionsSql =
+        "CREATE TABLE IF NOT EXISTS sessions ("
+        "token_hash TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL,"
+        "created_at INTEGER NOT NULL,"
+        "expires_at INTEGER NOT NULL,"
+        "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE);";
+
+    if (sqlite3_exec(db, sessionsSql, NULL, NULL, &errorMessage) != SQLITE_OK)
+    {
+        printf("SQL error (sessions): %s\n",
+               errorMessage ? errorMessage : "unknown");
+        sqlite3_free(errorMessage);
+        sqlite3_close(db);
+        return 0;
+    }
+
+    const char *auditSql =
+        "CREATE TABLE IF NOT EXISTS audit_logs ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "created_at INTEGER NOT NULL,"
+        "actor TEXT NOT NULL,"
+        "action TEXT NOT NULL,"
+        "service_code TEXT NOT NULL DEFAULT '',"
+        "token TEXT NOT NULL DEFAULT '',"
+        "details TEXT NOT NULL DEFAULT '');";
+
+    if (sqlite3_exec(db, auditSql, NULL, NULL, &errorMessage) != SQLITE_OK)
+    {
+        printf("SQL error (audit_logs): %s\n",
+               errorMessage ? errorMessage : "unknown");
+        sqlite3_free(errorMessage);
+        sqlite3_close(db);
+        return 0;
+    }
+
     /* Non-destructive column migrations (preserves all existing QL rows) */
     if (!addColumnIfMissing(db, "students", "service_code",
                             "TEXT NOT NULL DEFAULT 'general'") ||
@@ -211,6 +267,8 @@ int initDatabase(void)
         !addColumnIfMissing(db, "students", "served_at",
                             "INTEGER NOT NULL DEFAULT 0") ||
         !addColumnIfMissing(db, "students", "counter_id",
+                            "INTEGER NOT NULL DEFAULT 0") ||
+        !addColumnIfMissing(db, "students", "owner_user_id",
                             "INTEGER NOT NULL DEFAULT 0"))
     {
         sqlite3_close(db);
@@ -251,8 +309,8 @@ int saveStudentToDatabase(Student student)
 
     const char *sql =
         "INSERT INTO students "
-        "(number, token, active, service_code, service_seq, joined_at, served_at, counter_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+        "(number, token, active, service_code, service_seq, joined_at, served_at, counter_id, owner_user_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
 
     if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK)
     {
@@ -269,6 +327,7 @@ int saveStudentToDatabase(Student student)
     sqlite3_bind_int64(statement, 6, (sqlite3_int64)student.joinedAt);
     sqlite3_bind_int64(statement, 7, (sqlite3_int64)student.servedAt);
     sqlite3_bind_int(statement, 8, student.counterId);
+    sqlite3_bind_int(statement, 9, student.ownerUserId);
 
     int stepResult = sqlite3_step(statement);
     if (stepResult != SQLITE_DONE)
@@ -343,7 +402,7 @@ int loadStudentsFromDatabase(Student students[], int maxStudents,
 
     const char *sql =
         "SELECT number, token, active, service_code, service_seq, "
-        "joined_at, served_at, counter_id FROM students ORDER BY number;";
+        "joined_at, served_at, counter_id, owner_user_id FROM students ORDER BY number;";
 
     if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK)
     {
@@ -389,6 +448,7 @@ int loadStudentsFromDatabase(Student students[], int maxStudents,
         student->joinedAt = (long long)sqlite3_column_int64(statement, 5);
         student->servedAt = (long long)sqlite3_column_int64(statement, 6);
         student->counterId = sqlite3_column_int(statement, 7);
+        student->ownerUserId = sqlite3_column_int(statement, 8);
 
         (*totalStudents)++;
     }
@@ -564,4 +624,378 @@ int updateServiceCountersInDatabase(const char *serviceCode,
     sqlite3_finalize(statement);
     sqlite3_close(db);
     return stepResult == SQLITE_DONE && rowsChanged == 1;
+}
+
+/* ---------- Persistent ticket signing secret ---------- */
+int loadOrCreateSigningSecret(char *outHex, size_t outSize)
+{
+    if (outHex == NULL || outSize < 65)
+        return 0;
+
+    const char *envSecret = getenv("QUEUELESS_SIGNING_KEY");
+    if (envSecret != NULL && envSecret[0] != '\0')
+    {
+        snprintf(outHex, outSize, "%s", envSecret);
+        return 1;
+    }
+
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *selSql =
+        "SELECT value FROM queue_settings WHERE key = 'signing_secret';";
+    if (sqlite3_prepare_v2(db, selSql, -1, &stmt, NULL) == SQLITE_OK)
+    {
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            const unsigned char *val = sqlite3_column_text(stmt, 0);
+            if (val != NULL && val[0] != '\0')
+            {
+                snprintf(outHex, outSize, "%s", (const char *)val);
+                sqlite3_finalize(stmt);
+                sqlite3_close(db);
+                return 1;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    uint8_t raw[32];
+    if (!ql_random_bytes(raw, sizeof(raw)))
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+    ql_hex_encode(raw, sizeof(raw), outHex, outSize);
+    memset(raw, 0, sizeof(raw));
+
+    const char *insSql =
+        "INSERT INTO queue_settings (key, value) VALUES ('signing_secret', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+    int ok = 0;
+    if (sqlite3_prepare_v2(db, insSql, -1, &stmt, NULL) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, outHex, -1, SQLITE_TRANSIENT);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+    }
+
+    sqlite3_close(db);
+    return ok;
+}
+
+/* ---------- Users & sessions ---------- */
+int createUserInDatabase(const char *name, const char *email,
+                         const char *passwordHash, const char *role,
+                         long long createdAt, int *outUserId)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (name == NULL || email == NULL || passwordHash == NULL || role == NULL)
+        return 0;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "INSERT INTO users (name, email, password_hash, role, created_at) "
+        "VALUES (?, ?, ?, ?, ?);";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, email, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, passwordHash, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, role, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, (sqlite3_int64)createdAt);
+
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_DONE && outUserId != NULL)
+        *outUserId = (int)sqlite3_last_insert_rowid(db);
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+
+    if (rc == SQLITE_CONSTRAINT)
+        return -1; /* Duplicate email */
+    return rc == SQLITE_DONE ? 1 : 0;
+}
+
+int findUserByEmailInDatabase(const char *email, UserRecord *outUser,
+                              char *outPasswordHash, size_t outHashSize)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (email == NULL || outUser == NULL)
+        return 0;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "SELECT id, name, email, role, created_at, password_hash "
+        "FROM users WHERE email = ?;";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(stmt, 1, email, -1, SQLITE_TRANSIENT);
+
+    int found = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        outUser->id = sqlite3_column_int(stmt, 0);
+        const unsigned char *name = sqlite3_column_text(stmt, 1);
+        const unsigned char *mail = sqlite3_column_text(stmt, 2);
+        const unsigned char *role = sqlite3_column_text(stmt, 3);
+        const unsigned char *hash = sqlite3_column_text(stmt, 5);
+
+        snprintf(outUser->name, sizeof(outUser->name), "%s",
+                 name ? (const char *)name : "");
+        snprintf(outUser->email, sizeof(outUser->email), "%s",
+                 mail ? (const char *)mail : "");
+        snprintf(outUser->role, sizeof(outUser->role), "%s",
+                 role ? (const char *)role : "student");
+        outUser->createdAt = (long long)sqlite3_column_int64(stmt, 4);
+
+        if (outPasswordHash != NULL && outHashSize > 0)
+        {
+            snprintf(outPasswordHash, outHashSize, "%s",
+                     hash ? (const char *)hash : "");
+        }
+        found = 1;
+    }
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return found;
+}
+
+int createSessionInDatabase(const char *tokenHashHex, int userId,
+                            long long createdAt, long long expiresAt)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (tokenHashHex == NULL || userId <= 0 || !openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) "
+        "VALUES (?, ?, ?, ?);";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(stmt, 1, tokenHashHex, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, userId);
+    sqlite3_bind_int64(stmt, 3, (sqlite3_int64)createdAt);
+    sqlite3_bind_int64(stmt, 4, (sqlite3_int64)expiresAt);
+
+    int ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+int findUserBySessionHashInDatabase(const char *tokenHashHex,
+                                    long long nowTs, UserRecord *outUser)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (tokenHashHex == NULL || outUser == NULL || !openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "SELECT u.id, u.name, u.email, u.role, u.created_at "
+        "FROM sessions s JOIN users u ON s.user_id = u.id "
+        "WHERE s.token_hash = ? AND s.expires_at > ?;";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(stmt, 1, tokenHashHex, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)nowTs);
+
+    int found = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        outUser->id = sqlite3_column_int(stmt, 0);
+        const unsigned char *name = sqlite3_column_text(stmt, 1);
+        const unsigned char *mail = sqlite3_column_text(stmt, 2);
+        const unsigned char *role = sqlite3_column_text(stmt, 3);
+        snprintf(outUser->name, sizeof(outUser->name), "%s",
+                 name ? (const char *)name : "");
+        snprintf(outUser->email, sizeof(outUser->email), "%s",
+                 mail ? (const char *)mail : "");
+        snprintf(outUser->role, sizeof(outUser->role), "%s",
+                 role ? (const char *)role : "student");
+        outUser->createdAt = (long long)sqlite3_column_int64(stmt, 4);
+        found = 1;
+    }
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return found;
+}
+
+int deleteSessionInDatabase(const char *tokenHashHex)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (tokenHashHex == NULL || !openDatabase(&db))
+        return 0;
+
+    const char *sql = "DELETE FROM sessions WHERE token_hash = ?;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(stmt, 1, tokenHashHex, -1, SQLITE_TRANSIENT);
+    int ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+int deleteExpiredSessionsInDatabase(long long nowTs)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql = "DELETE FROM sessions WHERE expires_at <= ?;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64)nowTs);
+    int ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+/* ---------- Audit logs ---------- */
+int appendAuditLog(const char *actor, const char *action,
+                   const char *serviceCode, const char *token,
+                   const char *details)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (action == NULL || !openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "INSERT INTO audit_logs (created_at, actor, action, service_code, token, details) "
+        "VALUES (?, ?, ?, ?, ?, ?);";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64)time(NULL));
+    sqlite3_bind_text(stmt, 2, actor && actor[0] ? actor : "anonymous", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, action, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, serviceCode ? serviceCode : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, token ? token : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 6, details ? details : "", -1, SQLITE_TRANSIENT);
+
+    int ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+int loadAuditLogs(const char *actionFilter, AuditEntry outEntries[],
+                  int maxOut, int *outCount)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (outEntries == NULL || outCount == NULL || maxOut <= 0)
+        return 0;
+
+    *outCount = 0;
+    if (!openDatabase(&db))
+        return 0;
+
+    int hasFilter = (actionFilter != NULL && actionFilter[0] != '\0' &&
+                     strcmp(actionFilter, "all") != 0);
+
+    const char *sqlAll =
+        "SELECT id, created_at, actor, action, service_code, token, details "
+        "FROM audit_logs ORDER BY id DESC LIMIT ?;";
+    const char *sqlFiltered =
+        "SELECT id, created_at, actor, action, service_code, token, details "
+        "FROM audit_logs WHERE action = ? ORDER BY id DESC LIMIT ?;";
+
+    if (sqlite3_prepare_v2(db, hasFilter ? sqlFiltered : sqlAll, -1, &stmt, NULL) != SQLITE_OK)
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    if (hasFilter)
+    {
+        sqlite3_bind_text(stmt, 1, actionFilter, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, maxOut);
+    }
+    else
+    {
+        sqlite3_bind_int(stmt, 1, maxOut);
+    }
+
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW && *outCount < maxOut)
+    {
+        AuditEntry *e = &outEntries[*outCount];
+        e->id = sqlite3_column_int(stmt, 0);
+        e->createdAt = (long long)sqlite3_column_int64(stmt, 1);
+
+        const unsigned char *actor = sqlite3_column_text(stmt, 2);
+        const unsigned char *action = sqlite3_column_text(stmt, 3);
+        const unsigned char *svc = sqlite3_column_text(stmt, 4);
+        const unsigned char *tok = sqlite3_column_text(stmt, 5);
+        const unsigned char *det = sqlite3_column_text(stmt, 6);
+
+        snprintf(e->actor, sizeof(e->actor), "%s", actor ? (const char *)actor : "");
+        snprintf(e->action, sizeof(e->action), "%s", action ? (const char *)action : "");
+        snprintf(e->serviceCode, sizeof(e->serviceCode), "%s", svc ? (const char *)svc : "");
+        snprintf(e->token, sizeof(e->token), "%s", tok ? (const char *)tok : "");
+        snprintf(e->details, sizeof(e->details), "%s", det ? (const char *)det : "");
+        (*outCount)++;
+    }
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return rc == SQLITE_DONE || rc == SQLITE_ROW;
 }

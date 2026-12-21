@@ -320,9 +320,10 @@ int getServiceWaitEstimate(const char *serviceCode, WaitEstimateInfo *outInfo)
 }
 
 /* ---------- Core multi-service queue operations ---------- */
-int createServiceToken(const char *serviceCode, Student *created,
-                       int *peopleAhead, int *estimatedWait,
-                       WaitEstimateInfo *estimateInfo)
+int createServiceTokenWithOwner(const char *serviceCode, int ownerUserId,
+                                Student *created, int *peopleAhead,
+                                int *estimatedWait,
+                                WaitEstimateInfo *estimateInfo)
 {
     if (created == NULL)
         return QUEUE_ERROR;
@@ -358,6 +359,7 @@ int createServiceToken(const char *serviceCode, Student *created,
     newStudent.joinedAt = (long long)time(NULL);
     newStudent.servedAt = 0;
     newStudent.counterId = 0;
+    newStudent.ownerUserId = ownerUserId > 0 ? ownerUserId : 0;
 
     generateServiceToken(services[svcIdx].prefix, newStudent.serviceSeq,
                          newStudent.token, sizeof(newStudent.token));
@@ -386,6 +388,14 @@ int createServiceToken(const char *serviceCode, Student *created,
 
     unlockQueue();
     return QUEUE_OK;
+}
+
+int createServiceToken(const char *serviceCode, Student *created,
+                       int *peopleAhead, int *estimatedWait,
+                       WaitEstimateInfo *estimateInfo)
+{
+    return createServiceTokenWithOwner(serviceCode, 0, created, peopleAhead,
+                                       estimatedWait, estimateInfo);
 }
 
 int getTokenStatusByCode(const char *serviceCode, int serviceSeq,

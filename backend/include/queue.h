@@ -44,6 +44,7 @@ typedef struct
     long long joinedAt;      /* Unix timestamp (seconds) */
     long long servedAt;      /* Unix timestamp (seconds), 0 if not served */
     int counterId;           /* Counter number that served token (1..N) */
+    int ownerUserId;         /* Owning user id (0 = anonymous/legacy local) */
 } Student;
 
 typedef struct
@@ -72,6 +73,10 @@ int findServiceByPrefix(const char *prefix, ServiceInfo *outService);
 int setServiceCounters(const char *serviceCode, int activeCounters);
 
 /* Multi-service core functions */
+int createServiceTokenWithOwner(const char *serviceCode, int ownerUserId,
+                                Student *created, int *peopleAhead,
+                                int *estimatedWait,
+                                WaitEstimateInfo *estimateInfo);
 int createServiceToken(const char *serviceCode, Student *created,
                        int *peopleAhead, int *estimatedWait,
                        WaitEstimateInfo *estimateInfo);

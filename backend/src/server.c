@@ -5,8 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "civetweb.h"
+#include "crypto.h"
+#include "database.h"
 #include "queue.h"
 
 #ifdef _WIN32
@@ -17,12 +20,15 @@ static CRITICAL_SECTION wsLock;
 static pthread_mutex_t wsLock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
-#define MAX_TOKEN_LEN   32
-#define MAX_SERVICE_LEN 24
-#define MAX_BODY_LEN    256
-#define MAX_WS_CLIENTS  32
+#define MAX_TOKEN_LEN       32
+#define MAX_SERVICE_LEN     24
+#define MAX_BODY_LEN        512
+#define MAX_WS_CLIENTS      32
+#define SESSION_TTL_SECONDS (7 * 24 * 60 * 60)
 
-/* Active WebSocket client registry (kept below default 50 worker threads) */
+static char signingSecret[128] = {0};
+
+/* ---------- WebSocket registry ---------- */
 static int wsLockInitialized = 0;
 static struct mg_connection *wsClients[MAX_WS_CLIENTS];
 static unsigned long wsEventVersion = 0;
@@ -41,8 +47,7 @@ static void initWsLock(void)
 
 static void lockWs(void)
 {
-    if (!wsLockInitialized)
-        return;
+    if (!wsLockInitialized) return;
 #ifdef _WIN32
     EnterCriticalSection(&wsLock);
 #else
@@ -52,8 +57,7 @@ static void lockWs(void)
 
 static void unlockWs(void)
 {
-    if (!wsLockInitialized)
-        return;
+    if (!wsLockInitialized) return;
 #ifdef _WIN32
     LeaveCriticalSection(&wsLock);
 #else
@@ -77,7 +81,6 @@ static int wsConnectHandler(const struct mg_connection *conn, void *cbdata)
         }
     }
     unlockWs();
-
     return hasSlot ? 0 : 1;
 }
 
@@ -101,8 +104,7 @@ static void wsReadyHandler(struct mg_connection *conn, void *cbdata)
     version = wsEventVersion;
     unlockWs();
 
-    if (!stored)
-        return;
+    if (!stored) return;
 
     int paused = isServicePaused("general");
     char hello[160];
@@ -110,9 +112,7 @@ static void wsReadyHandler(struct mg_connection *conn, void *cbdata)
                        "{\"type\":\"connected\",\"version\":%lu,\"paused\":%s}",
                        version, paused ? "true" : "false");
     if (len > 0)
-    {
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, hello, (size_t)len);
-    }
 }
 
 static int wsDataHandler(struct mg_connection *conn, int bits,
@@ -123,15 +123,12 @@ static int wsDataHandler(struct mg_connection *conn, int bits,
 
     if (opcode == MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE)
     {
-        /* Echo the close frame to complete the RFC 6455 close handshake cleanly */
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, data, dataLen);
         return 0;
     }
 
     if (opcode == MG_WEBSOCKET_OPCODE_PING)
-    {
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_PONG, data, dataLen);
-    }
 
     return 1;
 }
@@ -139,8 +136,6 @@ static int wsDataHandler(struct mg_connection *conn, int bits,
 static void wsCloseHandler(const struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
-
-    /* CivetWeb does not free conn until this returns, keeping broadcasts safe */
     lockWs();
     for (int i = 0; i < MAX_WS_CLIENTS; i++)
     {
@@ -150,7 +145,6 @@ static void wsCloseHandler(const struct mg_connection *conn, void *cbdata)
     unlockWs();
 }
 
-/* Broadcast lightweight invalidation event (no private queue lists leaked) */
 static void broadcastQueueEvent(const char *eventName, const char *serviceCode)
 {
     const char *safeService =
@@ -185,7 +179,7 @@ static void broadcastQueueEvent(const char *eventName, const char *serviceCode)
     unlockWs();
 }
 
-/* ---------- Growable JSON buffer ---------- */
+/* ---------- Growable JSON buffer & escaping ---------- */
 typedef struct
 {
     char *data;
@@ -215,14 +209,12 @@ static void jsonBufFree(JsonBuf *buf)
 
 static int jsonBufAppendf(JsonBuf *buf, const char *fmt, ...)
 {
-    if (buf->failed)
-        return 0;
+    if (buf->failed) return 0;
 
     va_list args;
     va_start(args, fmt);
     int needed = vsnprintf(NULL, 0, fmt, args);
     va_end(args);
-
     if (needed < 0)
     {
         buf->failed = 1;
@@ -235,7 +227,6 @@ static int jsonBufAppendf(JsonBuf *buf, const char *fmt, ...)
         size_t newCap = buf->cap ? buf->cap * 2 : 1024;
         while (newCap < required)
             newCap *= 2;
-
         char *resized = (char *)realloc(buf->data, newCap);
         if (!resized)
         {
@@ -254,72 +245,205 @@ static int jsonBufAppendf(JsonBuf *buf, const char *fmt, ...)
     return 1;
 }
 
-/* ---------- HTTP response & auth helpers ---------- */
-static int sendJson(struct mg_connection *conn, int statusCode,
-                    const char *statusText, const char *body)
+static void jsonEscapeString(const char *src, char *dst, size_t dstSize)
+{
+    if (dst == NULL || dstSize == 0) return;
+    size_t out = 0;
+    for (size_t i = 0; src && src[i] != '\0' && out + 2 < dstSize; i++)
+    {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\')
+        {
+            dst[out++] = '\\';
+            dst[out++] = (char)c;
+        }
+        else if (c == '\n')
+        {
+            dst[out++] = '\\';
+            dst[out++] = 'n';
+        }
+        else if (c == '\r')
+        {
+            dst[out++] = '\\';
+            dst[out++] = 'r';
+        }
+        else if (c == '\t')
+        {
+            dst[out++] = '\\';
+            dst[out++] = 't';
+        }
+        else if (c >= 0x20)
+        {
+            dst[out++] = (char)c;
+        }
+    }
+    dst[out] = '\0';
+}
+
+/* ---------- HTTP response helpers ---------- */
+static int sendJsonWithCookie(struct mg_connection *conn, int statusCode,
+                              const char *statusText, const char *body,
+                              const char *setCookieHeader)
 {
     unsigned long bodyLength = (unsigned long)strlen(body);
 
-    mg_printf(conn,
-              "HTTP/1.1 %d %s\r\n"
-              "Content-Type: application/json\r\n"
-              "Cache-Control: no-store\r\n"
-              "Content-Length: %lu\r\n"
-              "Connection: close\r\n\r\n"
-              "%s",
-              statusCode, statusText, bodyLength, body);
+    if (setCookieHeader != NULL && setCookieHeader[0] != '\0')
+    {
+        mg_printf(conn,
+                  "HTTP/1.1 %d %s\r\n"
+                  "Content-Type: application/json\r\n"
+                  "Cache-Control: no-store\r\n"
+                  "X-Content-Type-Options: nosniff\r\n"
+                  "Set-Cookie: %s\r\n"
+                  "Content-Length: %lu\r\n"
+                  "Connection: close\r\n\r\n"
+                  "%s",
+                  statusCode, statusText, setCookieHeader, bodyLength, body);
+    }
+    else
+    {
+        mg_printf(conn,
+                  "HTTP/1.1 %d %s\r\n"
+                  "Content-Type: application/json\r\n"
+                  "Cache-Control: no-store\r\n"
+                  "X-Content-Type-Options: nosniff\r\n"
+                  "Content-Length: %lu\r\n"
+                  "Connection: close\r\n\r\n"
+                  "%s",
+                  statusCode, statusText, bodyLength, body);
+    }
 
     return statusCode;
 }
 
-static int isStaffAuthEnabled(void)
+static int sendJson(struct mg_connection *conn, int statusCode,
+                    const char *statusText, const char *body)
+{
+    return sendJsonWithCookie(conn, statusCode, statusText, body, NULL);
+}
+
+/* ---------- Auth configuration & session helpers ---------- */
+static int isRequireAuthEnabled(void)
+{
+    const char *v = getenv("QUEUELESS_REQUIRE_AUTH");
+    return v != NULL && strcmp(v, "1") == 0;
+}
+
+static int isStaffKeyConfigured(void)
 {
     const char *key = getenv("QUEUELESS_STAFF_KEY");
     return key != NULL && key[0] != '\0';
 }
 
-static int secureEquals(const char *a, const char *b)
+static int isStaffAdminEnvConfigured(void)
 {
-    if (a == NULL || b == NULL)
-        return 0;
+    const char *email = getenv("QUEUELESS_ADMIN_EMAIL");
+    const char *pass = getenv("QUEUELESS_ADMIN_PASSWORD");
+    return email != NULL && email[0] != '\0' && pass != NULL && pass[0] != '\0';
+}
 
-    size_t lenA = strlen(a);
-    size_t lenB = strlen(b);
-    size_t maxLen = lenA > lenB ? lenA : lenB;
-    unsigned char diff = (lenA == lenB) ? 0 : 1;
+static int isStaffAuthEnabled(void)
+{
+    return isStaffKeyConfigured() || isRequireAuthEnabled() || isStaffAdminEnvConfigured();
+}
 
-    for (size_t i = 0; i < maxLen; i++)
+static int extractRawSessionToken(struct mg_connection *conn,
+                                  char *out, size_t outSize)
+{
+    if (out == NULL || outSize < 16) return 0;
+    out[0] = '\0';
+
+    const char *auth = mg_get_header(conn, "Authorization");
+    if (auth != NULL && strncmp(auth, "Bearer ", 7) == 0)
     {
-        unsigned char ca = i < lenA ? (unsigned char)a[i] : 0;
-        unsigned char cb = i < lenB ? (unsigned char)b[i] : 0;
-        diff |= (unsigned char)(ca ^ cb);
+        const char *tok = auth + 7;
+        while (*tok == ' ') tok++;
+        if (tok[0] != '\0')
+        {
+            snprintf(out, outSize, "%s", tok);
+            return 1;
+        }
     }
 
-    return diff == 0;
-}
+    const char *cookie = mg_get_header(conn, "Cookie");
+    if (cookie != NULL && cookie[0] != '\0')
+    {
+        int len = mg_get_cookie(cookie, "ql_session", out, outSize);
+        if (len > 0)
+            return 1;
+    }
 
-static int isStaffAuthorized(struct mg_connection *conn)
-{
-    const char *configuredKey = getenv("QUEUELESS_STAFF_KEY");
-    if (configuredKey == NULL || configuredKey[0] == '\0')
-        return 1;
-
-    const char *providedKey = mg_get_header(conn, "X-Staff-Key");
-    return secureEquals(configuredKey, providedKey);
-}
-
-static int requireStaffAuth(struct mg_connection *conn)
-{
-    if (isStaffAuthorized(conn))
-        return 1;
-
-    sendJson(conn, 401, "Unauthorized",
-             "{\"success\":false,\"authRequired\":true,"
-             "\"error\":\"Staff authorization required\"}");
     return 0;
 }
 
-/* ---------- Request extraction helpers ---------- */
+static int getCurrentUser(struct mg_connection *conn, UserRecord *outUser)
+{
+    char rawToken[128];
+    if (!extractRawSessionToken(conn, rawToken, sizeof(rawToken)))
+        return 0;
+
+    char hashHex[QL_SHA256_DIGEST_SIZE * 2 + 1];
+    ql_hash_session_token(rawToken, hashHex, sizeof(hashHex));
+    memset(rawToken, 0, sizeof(rawToken));
+
+    return findUserBySessionHashInDatabase(hashHex, (long long)time(NULL), outUser);
+}
+
+static int hasValidStaffKeyHeader(struct mg_connection *conn)
+{
+    const char *configuredKey = getenv("QUEUELESS_STAFF_KEY");
+    if (configuredKey == NULL || configuredKey[0] == '\0')
+        return 0;
+
+    const char *providedKey = mg_get_header(conn, "X-Staff-Key");
+    return ql_secure_str_equals(configuredKey, providedKey);
+}
+
+static int isCallerStaff(struct mg_connection *conn, char *actorOut, size_t actorSize)
+{
+    UserRecord user;
+    if (getCurrentUser(conn, &user) && strcmp(user.role, "staff") == 0)
+    {
+        if (actorOut) snprintf(actorOut, actorSize, "%s", user.email);
+        return 1;
+    }
+
+    if (hasValidStaffKeyHeader(conn))
+    {
+        if (actorOut) snprintf(actorOut, actorSize, "staff_key");
+        return 1;
+    }
+
+    return 0;
+}
+
+static int requireStaffAuth(struct mg_connection *conn, char *actorOut, size_t actorSize)
+{
+    if (!isStaffAuthEnabled())
+    {
+        UserRecord user;
+        if (getCurrentUser(conn, &user))
+        {
+            if (actorOut) snprintf(actorOut, actorSize, "%s", user.email);
+        }
+        else if (actorOut)
+        {
+            snprintf(actorOut, actorSize, "staff_local");
+        }
+        return 1;
+    }
+
+    if (isCallerStaff(conn, actorOut, actorSize))
+        return 1;
+
+    appendAuditLog("unauthorized", "auth_failed", "", "", "Rejected staff API request");
+    sendJson(conn, 401, "Unauthorized",
+             "{\"success\":false,\"authRequired\":true,"
+             "\"error\":\"Staff sign-in or X-Staff-Key required\"}");
+    return 0;
+}
+
+/* ---------- Request extraction & validation helpers ---------- */
 static int readRequestBody(struct mg_connection *conn, char *body, size_t maxLen)
 {
     int totalRead = 0;
@@ -348,41 +472,37 @@ static int extractJsonStringField(const char *body, const char *fieldName,
 {
     char needle[48];
     int nLen = snprintf(needle, sizeof(needle), "\"%s\"", fieldName);
-    if (nLen <= 0)
-        return 0;
+    if (nLen <= 0) return 0;
 
     const char *key = body;
     while ((key = strstr(key, needle)) != NULL)
     {
         const char *p = key + (size_t)nLen;
-        while (*p != '\0' && isspace((unsigned char)*p))
-            p++;
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
         if (*p == ':')
         {
             p++;
-            while (*p != '\0' && isspace((unsigned char)*p))
-                p++;
-            if (*p != '"')
-                return 0;
+            while (*p != '\0' && isspace((unsigned char)*p)) p++;
+            if (*p != '"') return 0;
             p++;
 
             size_t i = 0;
-            while (p[i] != '\0' && p[i] != '"')
+            while (*p != '\0' && *p != '"')
             {
+                if (*p == '\\' && p[1] != '\0')
+                {
+                    p++;
+                }
                 if (i + 1 >= outSize)
                     return -2;
-                out[i] = p[i];
-                i++;
+                out[i++] = *p++;
             }
-            if (p[i] != '"')
-                return 0;
-
+            if (*p != '"') return 0;
             out[i] = '\0';
             return i > 0 ? 1 : 0;
         }
         key += (size_t)nLen;
     }
-
     return 0;
 }
 
@@ -391,22 +511,18 @@ static int extractJsonIntField(const char *body, const char *fieldName,
 {
     char needle[48];
     int nLen = snprintf(needle, sizeof(needle), "\"%s\"", fieldName);
-    if (nLen <= 0)
-        return 0;
+    if (nLen <= 0) return 0;
 
     const char *key = body;
     while ((key = strstr(key, needle)) != NULL)
     {
         const char *p = key + (size_t)nLen;
-        while (*p != '\0' && isspace((unsigned char)*p))
-            p++;
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
         if (*p == ':')
         {
             p++;
-            while (*p != '\0' && isspace((unsigned char)*p))
-                p++;
-            if (!isdigit((unsigned char)*p))
-                return -1;
+            while (*p != '\0' && isspace((unsigned char)*p)) p++;
+            if (!isdigit((unsigned char)*p)) return -1;
             errno = 0;
             char *endPtr = NULL;
             long val = strtol(p, &endPtr, 10);
@@ -417,11 +533,35 @@ static int extractJsonIntField(const char *body, const char *fieldName,
         }
         key += (size_t)nLen;
     }
-
     return 0;
 }
 
-/* Strictly validate token: 2-letter registered uppercase prefix + 3+ ASCII digits */
+static int isValidEmail(const char *email)
+{
+    if (email == NULL) return 0;
+    size_t len = strlen(email);
+    if (len < 5 || len > 120) return 0;
+
+    const char *at = strchr(email, '@');
+    if (at == NULL || at == email) return 0;
+    if (strchr(at + 1, '@') != NULL) return 0;
+
+    const char *dot = strchr(at + 1, '.');
+    if (dot == NULL || dot == at + 1 || dot[1] == '\0') return 0;
+
+    for (size_t i = 0; i < len; i++)
+    {
+        if (isspace((unsigned char)email[i])) return 0;
+    }
+    return 1;
+}
+
+static void toLowerAscii(char *str)
+{
+    for (int i = 0; str && str[i] != '\0'; i++)
+        str[i] = (char)tolower((unsigned char)str[i]);
+}
+
 static int parseTokenWithService(const char *token,
                                  ServiceInfo *outService,
                                  int *outSeq)
@@ -442,9 +582,7 @@ static int parseTokenWithService(const char *token,
 
     const char *digits = token + 2;
     size_t digitCount = strlen(digits);
-
-    if (digitCount < 3)
-        return 0;
+    if (digitCount < 3) return 0;
 
     for (size_t i = 0; i < digitCount; i++)
     {
@@ -455,7 +593,6 @@ static int parseTokenWithService(const char *token,
     errno = 0;
     char *endPtr = NULL;
     long value = strtol(digits, &endPtr, 10);
-
     if (errno == ERANGE || endPtr == NULL || *endPtr != '\0' ||
         value <= 0 || value > INT_MAX)
     {
@@ -496,8 +633,7 @@ static int parseQueryOrBodyToken(struct mg_connection *conn,
                      "{\"success\":false,\"error\":\"Token is required\"}");
             return 0;
         }
-        if (varLen > 0)
-            foundToken = 1;
+        if (varLen > 0) foundToken = 1;
 
         if (outCounterId != NULL)
         {
@@ -533,8 +669,7 @@ static int parseQueryOrBodyToken(struct mg_connection *conn,
                          "{\"success\":false,\"error\":\"Invalid token format\"}");
                 return 0;
             }
-            if (jrc > 0)
-                foundToken = 1;
+            if (jrc > 0) foundToken = 1;
 
             if (outCounterId != NULL)
             {
@@ -589,8 +724,7 @@ static int parseServiceCodeParam(struct mg_connection *conn,
         }
         if (varLen > 0)
         {
-            for (int i = 0; tmp[i] != '\0'; i++)
-                tmp[i] = (char)tolower((unsigned char)tmp[i]);
+            toLowerAscii(tmp);
             snprintf(serviceOut, serviceOutSize, "%s", tmp);
         }
 
@@ -630,8 +764,7 @@ static int parseServiceCodeParam(struct mg_connection *conn,
             int jrc = extractJsonStringField(body, "service", tmp, sizeof(tmp));
             if (jrc > 0)
             {
-                for (int i = 0; tmp[i] != '\0'; i++)
-                    tmp[i] = (char)tolower((unsigned char)tmp[i]);
+                toLowerAscii(tmp);
                 snprintf(serviceOut, serviceOutSize, "%s", tmp);
             }
             if (outIntParam != NULL && intFieldName != NULL)
@@ -644,8 +777,7 @@ static int parseServiceCodeParam(struct mg_connection *conn,
                              "{\"success\":false,\"error\":\"Invalid numeric parameter\"}");
                     return 0;
                 }
-                if (irc == 1)
-                    *outIntParam = val;
+                if (irc == 1) *outIntParam = val;
             }
         }
     }
@@ -661,9 +793,326 @@ static int parseServiceCodeParam(struct mg_connection *conn,
     return 1;
 }
 
-/* ---------- Public / Student APIs ---------- */
+static long long getLocalMidnightUnix(void)
+{
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    if (lt == NULL) return (long long)now;
 
-/* GET /api/services — List all campus services with live counts & ETA metadata */
+    struct tm start = *lt;
+    start.tm_hour = 0;
+    start.tm_min = 0;
+    start.tm_sec = 0;
+    return (long long)mktime(&start);
+}
+
+/* ---------- Auth APIs ---------- */
+
+/* POST /api/auth/register — Create a student account (role is always 'student') */
+static int registerHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    char body[MAX_BODY_LEN + 1];
+    int len = readRequestBody(conn, body, MAX_BODY_LEN);
+    if (len <= 0)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"JSON body with name, email, and password is required\"}");
+    }
+
+    char name[80] = {0};
+    char email[128] = {0};
+    char password[140] = {0};
+
+    if (extractJsonStringField(body, "name", name, sizeof(name)) != 1 ||
+        strlen(name) < 2)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Name must be at least 2 characters\"}");
+    }
+
+    if (extractJsonStringField(body, "email", email, sizeof(email)) != 1)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Valid email is required\"}");
+    }
+    toLowerAscii(email);
+    if (!isValidEmail(email))
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Invalid email format\"}");
+    }
+
+    if (extractJsonStringField(body, "password", password, sizeof(password)) != 1 ||
+        strlen(password) < 8 || strlen(password) > 128)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Password must be 8 to 128 characters\"}");
+    }
+
+    char passwordHash[192];
+    int hashed = ql_hash_password(password, passwordHash, sizeof(passwordHash));
+    memset(password, 0, sizeof(password));
+    if (!hashed)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not hash password\"}");
+    }
+
+    long long now = (long long)time(NULL);
+    int userId = 0;
+    int dbRc = createUserInDatabase(name, email, passwordHash, "student", now, &userId);
+    memset(passwordHash, 0, sizeof(passwordHash));
+
+    if (dbRc == -1)
+    {
+        return sendJson(conn, 409, "Conflict",
+                        "{\"success\":false,\"error\":\"An account with this email already exists\"}");
+    }
+    if (dbRc != 1)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not create account\"}");
+    }
+
+    char rawSession[QL_SESSION_TOKEN_BYTES * 2 + 1];
+    char sessionHash[QL_SHA256_DIGEST_SIZE * 2 + 1];
+    if (!ql_generate_session_token(rawSession, sizeof(rawSession),
+                                   sessionHash, sizeof(sessionHash)) ||
+        !createSessionInDatabase(sessionHash, userId, now, now + SESSION_TTL_SECONDS))
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Account created, please log in\"}");
+    }
+
+    appendAuditLog(email, "register", "", "", "Created student account");
+
+    char escName[180], escEmail[260];
+    jsonEscapeString(name, escName, sizeof(escName));
+    jsonEscapeString(email, escEmail, sizeof(escEmail));
+
+    char cookieHeader[200];
+    snprintf(cookieHeader, sizeof(cookieHeader),
+             "ql_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d",
+             rawSession, SESSION_TTL_SECONDS);
+
+    char response[768];
+    snprintf(response, sizeof(response),
+             "{\"success\":true,\"sessionToken\":\"%s\","
+             "\"user\":{\"id\":%d,\"name\":\"%s\",\"email\":\"%s\",\"role\":\"student\"}}",
+             rawSession, userId, escName, escEmail);
+
+    memset(rawSession, 0, sizeof(rawSession));
+    return sendJsonWithCookie(conn, 201, "Created", response, cookieHeader);
+}
+
+/* POST /api/auth/login — Authenticate user with PBKDF2-HMAC-SHA256 */
+static int loginHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    char body[MAX_BODY_LEN + 1];
+    int len = readRequestBody(conn, body, MAX_BODY_LEN);
+    if (len <= 0)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Email and password are required\"}");
+    }
+
+    char email[128] = {0};
+    char password[140] = {0};
+
+    if (extractJsonStringField(body, "email", email, sizeof(email)) != 1 ||
+        extractJsonStringField(body, "password", password, sizeof(password)) != 1)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Email and password are required\"}");
+    }
+    toLowerAscii(email);
+
+    UserRecord user;
+    char storedHash[192] = {0};
+    int found = findUserByEmailInDatabase(email, &user, storedHash, sizeof(storedHash));
+    int valid = found && ql_verify_password(password, storedHash);
+    memset(password, 0, sizeof(password));
+    memset(storedHash, 0, sizeof(storedHash));
+
+    if (!valid)
+    {
+        appendAuditLog(email, "auth_failed", "", "", "Invalid login credentials");
+        return sendJson(conn, 401, "Unauthorized",
+                        "{\"success\":false,\"error\":\"Invalid email or password\"}");
+    }
+
+    long long now = (long long)time(NULL);
+    deleteExpiredSessionsInDatabase(now);
+
+    char rawSession[QL_SESSION_TOKEN_BYTES * 2 + 1];
+    char sessionHash[QL_SHA256_DIGEST_SIZE * 2 + 1];
+    if (!ql_generate_session_token(rawSession, sizeof(rawSession),
+                                   sessionHash, sizeof(sessionHash)) ||
+        !createSessionInDatabase(sessionHash, user.id, now, now + SESSION_TTL_SECONDS))
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not create session\"}");
+    }
+
+    appendAuditLog(user.email, "login", "", "", user.role);
+
+    char escName[180], escEmail[260];
+    jsonEscapeString(user.name, escName, sizeof(escName));
+    jsonEscapeString(user.email, escEmail, sizeof(escEmail));
+
+    char cookieHeader[200];
+    snprintf(cookieHeader, sizeof(cookieHeader),
+             "ql_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d",
+             rawSession, SESSION_TTL_SECONDS);
+
+    char response[768];
+    snprintf(response, sizeof(response),
+             "{\"success\":true,\"sessionToken\":\"%s\","
+             "\"user\":{\"id\":%d,\"name\":\"%s\",\"email\":\"%s\",\"role\":\"%s\"}}",
+             rawSession, user.id, escName, escEmail, user.role);
+
+    memset(rawSession, 0, sizeof(rawSession));
+    return sendJsonWithCookie(conn, 200, "OK", response, cookieHeader);
+}
+
+/* POST /api/auth/logout */
+static int logoutHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    UserRecord user;
+    int hadUser = getCurrentUser(conn, &user);
+
+    char rawToken[128];
+    if (extractRawSessionToken(conn, rawToken, sizeof(rawToken)))
+    {
+        char hashHex[QL_SHA256_DIGEST_SIZE * 2 + 1];
+        ql_hash_session_token(rawToken, hashHex, sizeof(hashHex));
+        memset(rawToken, 0, sizeof(rawToken));
+        deleteSessionInDatabase(hashHex);
+    }
+
+    if (hadUser)
+        appendAuditLog(user.email, "logout", "", "", "Signed out");
+
+    return sendJsonWithCookie(conn, 200, "OK",
+                              "{\"success\":true,\"message\":\"Signed out\"}",
+                              "ql_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+}
+
+/* GET /api/auth/me — Current user + their own tokens */
+static int meHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+    }
+
+    UserRecord user;
+    if (!getCurrentUser(conn, &user))
+    {
+        return sendJson(conn, 401, "Unauthorized",
+                        "{\"success\":false,\"error\":\"Not signed in\"}");
+    }
+
+    char escName[180], escEmail[260];
+    jsonEscapeString(user.name, escName, sizeof(escName));
+    jsonEscapeString(user.email, escEmail, sizeof(escEmail));
+
+    JsonBuf json;
+    if (!jsonBufInit(&json, 1024))
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Memory error\"}");
+    }
+
+    jsonBufAppendf(&json,
+                   "{\"success\":true,\"user\":{\"id\":%d,\"name\":\"%s\","
+                   "\"email\":\"%s\",\"role\":\"%s\"},\"myTokens\":[",
+                   user.id, escName, escEmail, user.role);
+
+    ServiceInfo svcList[MAX_SERVICES];
+    int svcCount = 0;
+    getServiceList(svcList, MAX_SERVICES, &svcCount);
+
+    Student *snapshot = (Student *)malloc(sizeof(Student) * MAX_STUDENTS);
+    int emitted = 0;
+    if (snapshot != NULL)
+    {
+        for (int s = 0; s < svcCount; s++)
+        {
+            int count = 0, paused = 0;
+            if (getServiceQueueSnapshot(svcList[s].code, snapshot, MAX_STUDENTS,
+                                        &count, &paused, NULL, NULL) != QUEUE_OK)
+                continue;
+
+            for (int i = count - 1; i >= 0 && emitted < 20; i--)
+            {
+                if (snapshot[i].ownerUserId != user.id) continue;
+                if (emitted > 0) jsonBufAppendf(&json, ",");
+
+                const char *st = snapshot[i].active == TOKEN_WAITING ? "waiting"
+                               : snapshot[i].active == TOKEN_SERVED ? "served"
+                               : snapshot[i].active == TOKEN_SKIPPED ? "skipped"
+                               : "cancelled";
+
+                char sig[16];
+                ql_compute_ticket_signature(signingSecret, snapshot[i].token,
+                                            sig, sizeof(sig));
+                jsonBufAppendf(&json,
+                               "{\"token\":\"%s\",\"service\":\"%s\","
+                               "\"status\":\"%s\",\"verifyCode\":\"%s\"}",
+                               snapshot[i].token, svcList[s].code, st, sig);
+                emitted++;
+            }
+        }
+        free(snapshot);
+    }
+
+    jsonBufAppendf(&json, "]}");
+    if (json.failed)
+    {
+        jsonBufFree(&json);
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Format error\"}");
+    }
+
+    sendJson(conn, 200, "OK", json.data);
+    jsonBufFree(&json);
+    return 1;
+}
+
+/* ---------- Public / Student Queue APIs ---------- */
+
 static int servicesHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -698,22 +1147,19 @@ static int servicesHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Memory allocation failed\"}");
     }
 
-    jsonBufAppendf(&json, "{\"success\":true,\"services\":[");
+    jsonBufAppendf(&json, "{\"success\":true,\"requireAuth\":%s,\"services\":[",
+                   isRequireAuthEnabled() ? "true" : "false");
 
     for (int i = 0; i < svcCount; i++)
     {
-        if (i > 0)
-            jsonBufAppendf(&json, ",");
+        if (i > 0) jsonBufAppendf(&json, ",");
 
-        int rowCount = 0;
-        int paused = 0;
+        int rowCount = 0, paused = 0;
         WaitEstimateInfo est;
         getServiceQueueSnapshot(list[i].code, snapshot, MAX_STUDENTS,
                                 &rowCount, &paused, NULL, &est);
 
-        int waiting = 0;
-        int served = 0;
-        int skipped = 0;
+        int waiting = 0, served = 0, skipped = 0;
         for (int j = 0; j < rowCount; j++)
         {
             if (snapshot[j].active == TOKEN_WAITING) waiting++;
@@ -722,7 +1168,6 @@ static int servicesHandler(struct mg_connection *conn, void *cbdata)
         }
 
         int nextWait = computeEstimatedWaitMinutes(waiting, &est);
-
         jsonBufAppendf(&json,
                        "{\"code\":\"%s\",\"prefix\":\"%s\",\"name\":\"%s\","
                        "\"description\":\"%s\",\"paused\":%s,"
@@ -753,7 +1198,6 @@ static int servicesHandler(struct mg_connection *conn, void *cbdata)
     return 1;
 }
 
-/* POST /api/join — Generate a new queue token for a service */
 static int joinHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -763,6 +1207,14 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
     {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    UserRecord user;
+    int signedIn = getCurrentUser(conn, &user);
+    if (isRequireAuthEnabled() && !signedIn)
+    {
+        return sendJson(conn, 401, "Unauthorized",
+                        "{\"success\":false,\"error\":\"Please sign in to join a queue\"}");
     }
 
     char serviceCode[MAX_SERVICE_LEN];
@@ -776,11 +1228,11 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
     findServiceByCode(serviceCode, &svc);
 
     Student created;
-    int peopleAhead = 0;
-    int estimatedWait = 0;
+    int peopleAhead = 0, estimatedWait = 0;
     WaitEstimateInfo est;
-    int rc = createServiceToken(serviceCode, &created, &peopleAhead,
-                                &estimatedWait, &est);
+    int rc = createServiceTokenWithOwner(serviceCode, signedIn ? user.id : 0,
+                                         &created, &peopleAhead,
+                                         &estimatedWait, &est);
 
     if (rc == QUEUE_PAUSED)
     {
@@ -791,38 +1243,37 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
                  serviceCode, svc.name);
         return sendJson(conn, 503, "Service Unavailable", msg);
     }
-
     if (rc == QUEUE_FULL)
-    {
         return sendJson(conn, 409, "Conflict",
                         "{\"success\":false,\"error\":\"Queue is full\"}");
-    }
-
     if (rc != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not create token\"}");
-    }
 
-    char response[384];
+    char sig[16];
+    ql_compute_ticket_signature(signingSecret, created.token, sig, sizeof(sig));
+    appendAuditLog(signedIn ? user.email : "anonymous", "join", svc.code,
+                   created.token, "Joined queue");
+
+    char response[480];
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
              "\"service\":\"%s\",\"serviceName\":\"%s\",\"prefix\":\"%s\","
              "\"status\":\"waiting\",\"peopleAhead\":%d,"
              "\"estimatedWait\":%d,\"activeCounters\":%d,"
              "\"avgMinutes\":%.1f,\"estimateSource\":\"%s\","
-             "\"sampleCount\":%d,\"paused\":false}",
+             "\"sampleCount\":%d,\"paused\":false,"
+             "\"verifyCode\":\"%s\",\"verifyUrl\":\"/staff.html?verify=%s&sig=%s\"}",
              created.token, created.serviceSeq,
              svc.code, svc.name, svc.prefix,
              peopleAhead, estimatedWait, est.activeCounters,
              est.avgMinutes, est.isHistorical ? "historical" : "baseline",
-             est.sampleCount);
+             est.sampleCount, sig, created.token, sig);
 
     broadcastQueueEvent("join", svc.code);
     return sendJson(conn, 200, "OK", response);
 }
 
-/* GET /api/status?token=QL001 — Check token status for any registered service */
 static int statusHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -840,18 +1291,15 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
         return 1;
 
     Student result;
-    int peopleAhead = 0;
-    int estimatedWait = 0;
+    int peopleAhead = 0, estimatedWait = 0;
     WaitEstimateInfo est;
     int status = getTokenStatusByCode(svc.code, seq, &result,
                                       &peopleAhead, &estimatedWait, &est);
     int paused = isServicePaused(svc.code);
 
     if (status == QUEUE_NOT_FOUND)
-    {
         return sendJson(conn, 404, "Not Found",
                         "{\"success\":false,\"error\":\"Token not found\"}");
-    }
 
     const char *statusStr = NULL;
     if (status == QUEUE_OK) statusStr = "waiting";
@@ -859,19 +1307,38 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
     else if (status == QUEUE_ALREADY_CANCELLED) statusStr = "cancelled";
     else if (status == QUEUE_ALREADY_SKIPPED) statusStr = "skipped";
     else
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not read token status\"}");
+
+    /* Hide verification signature from strangers when REQUIRE_AUTH is enabled */
+    int exposeSig = 1;
+    if (isRequireAuthEnabled())
+    {
+        UserRecord user;
+        int signedIn = getCurrentUser(conn, &user);
+        exposeSig = (signedIn && (user.id == result.ownerUserId ||
+                                  strcmp(user.role, "staff") == 0)) ||
+                    hasValidStaffKeyHeader(conn);
     }
 
-    char response[420];
+    char sig[16] = {0};
+    char verifyUrl[128] = {0};
+    if (exposeSig)
+    {
+        ql_compute_ticket_signature(signingSecret, result.token, sig, sizeof(sig));
+        snprintf(verifyUrl, sizeof(verifyUrl),
+                 "/staff.html?verify=%s&sig=%s", result.token, sig);
+    }
+
+    char response[560];
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
              "\"service\":\"%s\",\"serviceName\":\"%s\",\"prefix\":\"%s\","
              "\"status\":\"%s\",\"peopleAhead\":%d,\"estimatedWait\":%d,"
              "\"activeCounters\":%d,\"avgMinutes\":%.1f,"
              "\"estimateSource\":\"%s\",\"sampleCount\":%d,"
-             "\"counterId\":%d,\"paused\":%s}",
+             "\"counterId\":%d,\"paused\":%s,"
+             "\"verifyCode\":\"%s\",\"verifyUrl\":\"%s\"}",
              result.token, result.serviceSeq,
              svc.code, svc.name, svc.prefix,
              statusStr,
@@ -881,12 +1348,12 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
              est.isHistorical ? "historical" : "baseline",
              est.sampleCount,
              result.counterId,
-             paused ? "true" : "false");
+             paused ? "true" : "false",
+             sig, verifyUrl);
 
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/cancel — Cancel a waiting or skipped token */
 static int cancelHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -903,18 +1370,39 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
     if (!parseQueryOrBodyToken(conn, request, 1, &svc, &seq, NULL))
         return 1;
 
+    /* Look up existing record first to enforce ownership */
+    Student existing;
+    int aheadDummy = 0;
+    int stRc = getTokenStatusByCode(svc.code, seq, &existing, &aheadDummy, NULL, NULL);
+    if (stRc == QUEUE_NOT_FOUND)
+        return sendJson(conn, 404, "Not Found",
+                        "{\"success\":false,\"error\":\"Token not found\"}");
+
+    char staffActor[128] = {0};
+    int callerIsStaff = isCallerStaff(conn, staffActor, sizeof(staffActor));
+    UserRecord user;
+    int signedIn = getCurrentUser(conn, &user);
+
+    if (isRequireAuthEnabled() && !signedIn && !callerIsStaff)
+    {
+        return sendJson(conn, 401, "Unauthorized",
+                        "{\"success\":false,\"error\":\"Please sign in to cancel your token\"}");
+    }
+
+    if (existing.ownerUserId > 0 && !callerIsStaff &&
+        (!signedIn || user.id != existing.ownerUserId))
+    {
+        appendAuditLog(signedIn ? user.email : "anonymous", "auth_failed",
+                       svc.code, existing.token, "Blocked cancel of another user's token");
+        return sendJson(conn, 403, "Forbidden",
+                        "{\"success\":false,\"error\":\"Only the token owner or staff can cancel this token\"}");
+    }
+
     Student cancelled;
     memset(&cancelled, 0, sizeof(cancelled));
     int rc = cancelServiceToken(svc.code, seq, &cancelled);
 
-    if (rc == QUEUE_NOT_FOUND)
-    {
-        return sendJson(conn, 404, "Not Found",
-                        "{\"success\":false,\"error\":\"Token not found\"}");
-    }
-
     char response[256];
-
     if (rc == QUEUE_ALREADY_SERVED)
     {
         snprintf(response, sizeof(response),
@@ -923,7 +1411,6 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
                  cancelled.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc == QUEUE_ALREADY_CANCELLED)
     {
         snprintf(response, sizeof(response),
@@ -932,12 +1419,12 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
                  cancelled.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not cancel token\"}");
-    }
+
+    const char *actor = callerIsStaff ? staffActor : (signedIn ? user.email : "anonymous");
+    appendAuditLog(actor, "cancel", svc.code, cancelled.token, "Cancelled token");
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -949,10 +1436,8 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
-/* ---------- Staff Operations APIs ---------- */
-
-/* GET /api/queue?service=general — Full queue snapshot for a service */
-static int queueHandler(struct mg_connection *conn, void *cbdata)
+/* GET /api/verify?token=CN001&sig=XXXXXXXX — HMAC-SHA256 ticket verification */
+static int verifyHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
@@ -963,28 +1448,90 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"GET method required\"}");
     }
 
-    if (!requireStaffAuth(conn))
+    char token[MAX_TOKEN_LEN] = {0};
+    char providedSig[24] = {0};
+
+    if (request->query_string == NULL ||
+        mg_get_var(request->query_string, strlen(request->query_string),
+                   "token", token, sizeof(token)) <= 0 ||
+        mg_get_var(request->query_string, strlen(request->query_string),
+                   "sig", providedSig, sizeof(providedSig)) <= 0)
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Both token and sig are required\"}");
+    }
+
+    ServiceInfo svc;
+    int seq = 0;
+    if (!parseTokenWithService(token, &svc, &seq))
+    {
+        return sendJson(conn, 400, "Bad Request",
+                        "{\"success\":false,\"error\":\"Invalid token format\"}");
+    }
+
+    for (int i = 0; providedSig[i] != '\0'; i++)
+        providedSig[i] = (char)toupper((unsigned char)providedSig[i]);
+
+    char expectedSig[16];
+    ql_compute_ticket_signature(signingSecret, token, expectedSig, sizeof(expectedSig));
+    int sigValid = ql_secure_str_equals(expectedSig, providedSig);
+
+    Student result;
+    int peopleAhead = 0;
+    int status = getTokenStatusByCode(svc.code, seq, &result, &peopleAhead, NULL, NULL);
+
+    if (!sigValid || status == QUEUE_NOT_FOUND)
+    {
+        appendAuditLog("verify", "verify_failed", svc.code, token,
+                       !sigValid ? "Invalid ticket signature" : "Token not found");
+        return sendJson(conn, 200, "OK",
+                        "{\"success\":true,\"valid\":false,\"error\":\"Ticket could not be verified\"}");
+    }
+
+    const char *statusStr = status == QUEUE_OK ? "waiting"
+                          : status == QUEUE_ALREADY_SERVED ? "served"
+                          : status == QUEUE_ALREADY_SKIPPED ? "skipped"
+                          : "cancelled";
+
+    char response[320];
+    snprintf(response, sizeof(response),
+             "{\"success\":true,\"valid\":true,\"token\":\"%s\","
+             "\"service\":\"%s\",\"serviceName\":\"%s\","
+             "\"status\":\"%s\",\"peopleAhead\":%d,\"counterId\":%d}",
+             result.token, svc.code, svc.name,
+             statusStr, status == QUEUE_OK ? peopleAhead : 0, result.counterId);
+
+    return sendJson(conn, 200, "OK", response);
+}
+
+/* ---------- Staff Operations & Analytics APIs ---------- */
+
+static int queueHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     char serviceCode[MAX_SERVICE_LEN];
     if (!parseServiceCodeParam(conn, request, 0,
                                serviceCode, sizeof(serviceCode), NULL, NULL))
-    {
         return 1;
-    }
 
     Student *snapshot = (Student *)malloc(sizeof(Student) * MAX_STUDENTS);
     if (snapshot == NULL)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Memory allocation failed\"}");
-    }
 
-    int count = 0;
-    int paused = 0;
+    int count = 0, paused = 0;
     ServiceInfo svc;
     WaitEstimateInfo est;
-
     if (getServiceQueueSnapshot(serviceCode, snapshot, MAX_STUDENTS,
                                 &count, &paused, &svc, &est) != QUEUE_OK)
     {
@@ -993,11 +1540,7 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
                         "{\"success\":false,\"error\":\"Could not load queue\"}");
     }
 
-    int waitingCount = 0;
-    int servedCount = 0;
-    int cancelledCount = 0;
-    int skippedCount = 0;
-
+    int waitingCount = 0, servedCount = 0, cancelledCount = 0, skippedCount = 0;
     for (int i = 0; i < count; i++)
     {
         if (snapshot[i].active == TOKEN_WAITING) waitingCount++;
@@ -1035,21 +1578,15 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
                    waitingCount, servedCount, cancelledCount,
                    skippedCount, count);
 
-    /* Active waiting tokens */
     jsonBufAppendf(&json, "\"activeQueue\":[");
     int position = 0;
     for (int i = 0; i < count; i++)
     {
-        if (snapshot[i].active != TOKEN_WAITING)
-            continue;
-
-        if (position > 0)
-            jsonBufAppendf(&json, ",");
-
+        if (snapshot[i].active != TOKEN_WAITING) continue;
+        if (position > 0) jsonBufAppendf(&json, ",");
         int peopleAhead = position;
         int estimatedWait = computeEstimatedWaitMinutes(peopleAhead, &est);
         position++;
-
         jsonBufAppendf(&json,
                        "{\"number\":%d,\"token\":\"%s\",\"service\":\"%s\","
                        "\"status\":\"waiting\",\"position\":%d,"
@@ -1059,17 +1596,12 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
     }
     jsonBufAppendf(&json, "],");
 
-    /* Skipped tokens */
     jsonBufAppendf(&json, "\"skipped\":[");
     int emitted = 0;
     for (int i = 0; i < count; i++)
     {
-        if (snapshot[i].active != TOKEN_SKIPPED)
-            continue;
-
-        if (emitted > 0)
-            jsonBufAppendf(&json, ",");
-
+        if (snapshot[i].active != TOKEN_SKIPPED) continue;
+        if (emitted > 0) jsonBufAppendf(&json, ",");
         jsonBufAppendf(&json,
                        "{\"number\":%d,\"token\":\"%s\",\"service\":\"%s\",\"status\":\"skipped\"}",
                        snapshot[i].serviceSeq, snapshot[i].token, svc.code);
@@ -1077,23 +1609,14 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
     }
     jsonBufAppendf(&json, "],");
 
-    /* Completed tokens (most recent first) */
     jsonBufAppendf(&json, "\"completed\":[");
     emitted = 0;
     for (int i = count - 1; i >= 0; i--)
     {
-        if (snapshot[i].active != TOKEN_SERVED &&
-            snapshot[i].active != TOKEN_CANCELLED)
-        {
+        if (snapshot[i].active != TOKEN_SERVED && snapshot[i].active != TOKEN_CANCELLED)
             continue;
-        }
-
-        if (emitted > 0)
-            jsonBufAppendf(&json, ",");
-
-        const char *statusStr =
-            snapshot[i].active == TOKEN_SERVED ? "served" : "cancelled";
-
+        if (emitted > 0) jsonBufAppendf(&json, ",");
+        const char *statusStr = snapshot[i].active == TOKEN_SERVED ? "served" : "cancelled";
         jsonBufAppendf(&json,
                        "{\"number\":%d,\"token\":\"%s\",\"service\":\"%s\","
                        "\"status\":\"%s\",\"counterId\":%d}",
@@ -1102,14 +1625,13 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
         emitted++;
     }
     jsonBufAppendf(&json, "]}");
-
     free(snapshot);
 
     if (json.failed)
     {
         jsonBufFree(&json);
         return sendJson(conn, 500, "Internal Server Error",
-                        "{\"success\":false,\"error\":\"Could not format queue response\"}");
+                        "{\"success\":false,\"error\":\"Format error\"}");
     }
 
     sendJson(conn, 200, "OK", json.data);
@@ -1117,19 +1639,17 @@ static int queueHandler(struct mg_connection *conn, void *cbdata)
     return 1;
 }
 
-/* POST /api/call-next?service=general&counter=1 */
 static int callNextHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     char serviceCode[MAX_SERVICE_LEN];
@@ -1137,24 +1657,21 @@ static int callNextHandler(struct mg_connection *conn, void *cbdata)
     if (!parseServiceCodeParam(conn, request, 1,
                                serviceCode, sizeof(serviceCode),
                                &counterId, "counter"))
-    {
         return 1;
-    }
 
     Student called;
     int rc = callNextForService(serviceCode, counterId, &called);
 
     if (rc == QUEUE_EMPTY)
-    {
         return sendJson(conn, 404, "Not Found",
                         "{\"success\":false,\"error\":\"No waiting tokens in queue\"}");
-    }
-
     if (rc != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not call next token\"}");
-    }
+
+    char det[64];
+    snprintf(det, sizeof(det), "Served at Counter %d", called.counterId);
+    appendAuditLog(actor, "call_next", serviceCode, called.token, det);
 
     char response[256];
     snprintf(response, sizeof(response),
@@ -1169,24 +1686,21 @@ static int callNextHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/serve?token=QL001&counter=1 */
 static int serveHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     ServiceInfo svc;
-    int seq = 0;
-    int counterId = 1;
+    int seq = 0, counterId = 1;
     if (!parseQueryOrBodyToken(conn, request, 1, &svc, &seq, &counterId))
         return 1;
 
@@ -1195,13 +1709,10 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
     int rc = serveServiceToken(svc.code, seq, counterId, &served);
 
     if (rc == QUEUE_NOT_FOUND)
-    {
         return sendJson(conn, 404, "Not Found",
                         "{\"success\":false,\"error\":\"Token not found\"}");
-    }
 
     char response[256];
-
     if (rc == QUEUE_ALREADY_SERVED)
     {
         snprintf(response, sizeof(response),
@@ -1210,7 +1721,6 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
                  served.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc == QUEUE_ALREADY_CANCELLED)
     {
         snprintf(response, sizeof(response),
@@ -1219,12 +1729,13 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
                  served.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not mark token as served\"}");
-    }
+
+    char det[64];
+    snprintf(det, sizeof(det), "Served at Counter %d", served.counterId);
+    appendAuditLog(actor, "serve", svc.code, served.token, det);
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -1237,19 +1748,17 @@ static int serveHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/skip?token=QL001 */
 static int skipHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     ServiceInfo svc;
@@ -1262,13 +1771,10 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
     int rc = skipServiceToken(svc.code, seq, &skipped);
 
     if (rc == QUEUE_NOT_FOUND)
-    {
         return sendJson(conn, 404, "Not Found",
                         "{\"success\":false,\"error\":\"Token not found\"}");
-    }
 
     char response[256];
-
     if (rc == QUEUE_ALREADY_SERVED)
     {
         snprintf(response, sizeof(response),
@@ -1277,7 +1783,6 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
                  skipped.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc == QUEUE_ALREADY_CANCELLED)
     {
         snprintf(response, sizeof(response),
@@ -1286,7 +1791,6 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
                  skipped.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc == QUEUE_ALREADY_SKIPPED)
     {
         snprintf(response, sizeof(response),
@@ -1295,12 +1799,11 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
                  skipped.token);
         return sendJson(conn, 409, "Conflict", response);
     }
-
     if (rc != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not skip token\"}");
-    }
+
+    appendAuditLog(actor, "skip", svc.code, skipped.token, "Skipped waiting token");
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
@@ -1312,95 +1815,83 @@ static int skipHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/pause?service=general */
 static int pauseHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     char serviceCode[MAX_SERVICE_LEN];
     if (!parseServiceCodeParam(conn, request, 1,
                                serviceCode, sizeof(serviceCode), NULL, NULL))
-    {
         return 1;
-    }
 
     if (setServicePaused(serviceCode, 1) != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not pause queue\"}");
-    }
+
+    appendAuditLog(actor, "pause", serviceCode, "", "Paused queue joins");
 
     char response[160];
     snprintf(response, sizeof(response),
-             "{\"success\":true,\"service\":\"%s\",\"paused\":true,"
-             "\"message\":\"Queue paused\"}",
+             "{\"success\":true,\"service\":\"%s\",\"paused\":true,\"message\":\"Queue paused\"}",
              serviceCode);
 
     broadcastQueueEvent("pause", serviceCode);
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/resume?service=general */
 static int resumeHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     char serviceCode[MAX_SERVICE_LEN];
     if (!parseServiceCodeParam(conn, request, 1,
                                serviceCode, sizeof(serviceCode), NULL, NULL))
-    {
         return 1;
-    }
 
     if (setServicePaused(serviceCode, 0) != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not resume queue\"}");
-    }
+
+    appendAuditLog(actor, "resume", serviceCode, "", "Resumed queue joins");
 
     char response[160];
     snprintf(response, sizeof(response),
-             "{\"success\":true,\"service\":\"%s\",\"paused\":false,"
-             "\"message\":\"Queue resumed\"}",
+             "{\"success\":true,\"service\":\"%s\",\"paused\":false,\"message\":\"Queue resumed\"}",
              serviceCode);
 
     broadcastQueueEvent("resume", serviceCode);
     return sendJson(conn, 200, "OK", response);
 }
 
-/* POST /api/service/counters?service=canteen&counters=3 */
 static int countersHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
     if (strcmp(request->request_method, "POST") != 0)
-    {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
-    }
 
-    if (!requireStaffAuth(conn))
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
         return 1;
 
     char serviceCode[MAX_SERVICE_LEN];
@@ -1408,21 +1899,19 @@ static int countersHandler(struct mg_connection *conn, void *cbdata)
     if (!parseServiceCodeParam(conn, request, 1,
                                serviceCode, sizeof(serviceCode),
                                &activeCounters, "counters"))
-    {
         return 1;
-    }
 
     if (activeCounters < 1 || activeCounters > 10)
-    {
         return sendJson(conn, 400, "Bad Request",
                         "{\"success\":false,\"error\":\"Counters must be between 1 and 10\"}");
-    }
 
     if (setServiceCounters(serviceCode, activeCounters) != QUEUE_OK)
-    {
         return sendJson(conn, 500, "Internal Server Error",
                         "{\"success\":false,\"error\":\"Could not update counters\"}");
-    }
+
+    char det[64];
+    snprintf(det, sizeof(det), "Set active counters to %d", activeCounters);
+    appendAuditLog(actor, "counters_updated", serviceCode, "", det);
 
     char response[192];
     snprintf(response, sizeof(response),
@@ -1434,6 +1923,194 @@ static int countersHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
+/* GET /api/analytics?action=all — Daily analytics + hourly breakdown + audit logs */
+static int analyticsHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+
+    char actor[128];
+    if (!requireStaffAuth(conn, actor, sizeof(actor)))
+        return 1;
+
+    char actionFilter[32] = "all";
+    if (request->query_string != NULL && request->query_string[0] != '\0')
+    {
+        mg_get_var(request->query_string, strlen(request->query_string),
+                   "action", actionFilter, sizeof(actionFilter));
+    }
+
+    long long midnight = getLocalMidnightUnix();
+    int hourlyJoins[24] = {0};
+    int hourlyServes[24] = {0};
+
+    int totalWaiting = 0, totalServed = 0, totalCancelled = 0, totalSkipped = 0;
+    int joinedToday = 0, servedToday = 0, cancelledToday = 0;
+
+    ServiceInfo svcList[MAX_SERVICES];
+    int svcCount = 0;
+    getServiceList(svcList, MAX_SERVICES, &svcCount);
+
+    Student *snapshot = (Student *)malloc(sizeof(Student) * MAX_STUDENTS);
+    if (snapshot == NULL)
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Memory allocation failed\"}");
+
+    JsonBuf json;
+    if (!jsonBufInit(&json, 4096))
+    {
+        free(snapshot);
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Memory allocation failed\"}");
+    }
+
+    JsonBuf svcBuf;
+    jsonBufInit(&svcBuf, 1536);
+
+    for (int s = 0; s < svcCount; s++)
+    {
+        int rowCount = 0, paused = 0;
+        WaitEstimateInfo est;
+        getServiceQueueSnapshot(svcList[s].code, snapshot, MAX_STUDENTS,
+                                &rowCount, &paused, NULL, &est);
+
+        int w = 0, sv = 0, c = 0, sk = 0, jToday = 0, svToday = 0;
+        for (int i = 0; i < rowCount; i++)
+        {
+            if (snapshot[i].active == TOKEN_WAITING) w++;
+            else if (snapshot[i].active == TOKEN_SERVED) sv++;
+            else if (snapshot[i].active == TOKEN_CANCELLED) c++;
+            else if (snapshot[i].active == TOKEN_SKIPPED) sk++;
+
+            if (snapshot[i].joinedAt >= midnight)
+            {
+                jToday++;
+                joinedToday++;
+                time_t jt = (time_t)snapshot[i].joinedAt;
+                struct tm *lt = localtime(&jt);
+                if (lt && lt->tm_hour >= 0 && lt->tm_hour < 24)
+                    hourlyJoins[lt->tm_hour]++;
+
+                if (snapshot[i].active == TOKEN_CANCELLED)
+                    cancelledToday++;
+            }
+
+            if (snapshot[i].active == TOKEN_SERVED && snapshot[i].servedAt >= midnight)
+            {
+                svToday++;
+                servedToday++;
+                time_t st = (time_t)snapshot[i].servedAt;
+                struct tm *lt = localtime(&st);
+                if (lt && lt->tm_hour >= 0 && lt->tm_hour < 24)
+                    hourlyServes[lt->tm_hour]++;
+            }
+        }
+
+        totalWaiting += w;
+        totalServed += sv;
+        totalCancelled += c;
+        totalSkipped += sk;
+
+        if (s > 0) jsonBufAppendf(&svcBuf, ",");
+        jsonBufAppendf(&svcBuf,
+                       "{\"code\":\"%s\",\"prefix\":\"%s\",\"name\":\"%s\","
+                       "\"paused\":%s,\"activeCounters\":%d,"
+                       "\"waiting\":%d,\"served\":%d,\"cancelled\":%d,\"skipped\":%d,"
+                       "\"joinedToday\":%d,\"servedToday\":%d,"
+                       "\"avgMinutes\":%.1f,\"estimateSource\":\"%s\",\"sampleCount\":%d}",
+                       svcList[s].code, svcList[s].prefix, svcList[s].name,
+                       paused ? "true" : "false", est.activeCounters,
+                       w, sv, c, sk, jToday, svToday,
+                       est.avgMinutes, est.isHistorical ? "historical" : "baseline",
+                       est.sampleCount);
+    }
+    free(snapshot);
+
+    AuditEntry logs[50];
+    int logCount = 0;
+    loadAuditLogs(actionFilter, logs, 50, &logCount);
+
+    jsonBufAppendf(&json,
+                   "{\"success\":true,\"authRequired\":%s,"
+                   "\"summary\":{\"totalWaiting\":%d,\"totalServed\":%d,"
+                   "\"totalCancelled\":%d,\"totalSkipped\":%d,"
+                   "\"joinedToday\":%d,\"servedToday\":%d,\"cancelledToday\":%d},"
+                   "\"services\":[%s],\"hourly\":[",
+                   isStaffAuthEnabled() ? "true" : "false",
+                   totalWaiting, totalServed, totalCancelled, totalSkipped,
+                   joinedToday, servedToday, cancelledToday,
+                   svcBuf.data ? svcBuf.data : "");
+    jsonBufFree(&svcBuf);
+
+    for (int h = 0; h < 24; h++)
+    {
+        if (h > 0) jsonBufAppendf(&json, ",");
+        jsonBufAppendf(&json, "{\"hour\":%d,\"joins\":%d,\"serves\":%d}",
+                       h, hourlyJoins[h], hourlyServes[h]);
+    }
+
+    jsonBufAppendf(&json, "],\"auditLogs\":[");
+    for (int i = 0; i < logCount; i++)
+    {
+        if (i > 0) jsonBufAppendf(&json, ",");
+        char escActor[260], escAction[80], escDetails[400];
+        jsonEscapeString(logs[i].actor, escActor, sizeof(escActor));
+        jsonEscapeString(logs[i].action, escAction, sizeof(escAction));
+        jsonEscapeString(logs[i].details, escDetails, sizeof(escDetails));
+
+        jsonBufAppendf(&json,
+                       "{\"id\":%d,\"createdAt\":%lld,\"actor\":\"%s\","
+                       "\"action\":\"%s\",\"service\":\"%s\","
+                       "\"token\":\"%s\",\"details\":\"%s\"}",
+                       logs[i].id, logs[i].createdAt, escActor, escAction,
+                       logs[i].serviceCode, logs[i].token, escDetails);
+    }
+    jsonBufAppendf(&json, "]}");
+
+    if (json.failed)
+    {
+        jsonBufFree(&json);
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Format error\"}");
+    }
+
+    sendJson(conn, 200, "OK", json.data);
+    jsonBufFree(&json);
+    return 1;
+}
+
+static void seedAdminFromEnv(void)
+{
+    const char *email = getenv("QUEUELESS_ADMIN_EMAIL");
+    const char *password = getenv("QUEUELESS_ADMIN_PASSWORD");
+    if (email == NULL || email[0] == '\0' || password == NULL || password[0] == '\0')
+        return;
+
+    char lowerEmail[128];
+    snprintf(lowerEmail, sizeof(lowerEmail), "%s", email);
+    toLowerAscii(lowerEmail);
+
+    UserRecord existing;
+    if (findUserByEmailInDatabase(lowerEmail, &existing, NULL, 0))
+        return;
+
+    char hash[192];
+    if (!ql_hash_password(password, hash, sizeof(hash)))
+        return;
+
+    int newId = 0;
+    if (createUserInDatabase("Staff Admin", lowerEmail, hash, "staff",
+                             (long long)time(NULL), &newId) == 1)
+    {
+        printf("Seeded staff account from environment: %s\n", lowerEmail);
+    }
+    memset(hash, 0, sizeof(hash));
+}
+
 int main(void)
 {
     if (!initializeQueue())
@@ -1442,6 +2119,13 @@ int main(void)
         return 1;
     }
 
+    if (!loadOrCreateSigningSecret(signingSecret, sizeof(signingSecret)))
+    {
+        printf("Failed to initialize ticket signing secret!\n");
+        return 1;
+    }
+
+    seedAdminFromEnv();
     initWsLock();
 
     const char *port = getenv("QUEUELESS_PORT");
@@ -1460,20 +2144,26 @@ int main(void)
     memset(&callbacks, 0, sizeof(callbacks));
 
     struct mg_context *ctx = mg_start(&callbacks, NULL, options);
-
     if (ctx == NULL)
     {
         printf("Failed to start QueueLess server on port %s!\n", port);
         return 1;
     }
 
+    /* Auth APIs */
+    mg_set_request_handler(ctx, "/api/auth/register", registerHandler, NULL);
+    mg_set_request_handler(ctx, "/api/auth/login", loginHandler, NULL);
+    mg_set_request_handler(ctx, "/api/auth/logout", logoutHandler, NULL);
+    mg_set_request_handler(ctx, "/api/auth/me", meHandler, NULL);
+
     /* Public / Student APIs */
     mg_set_request_handler(ctx, "/api/services", servicesHandler, NULL);
     mg_set_request_handler(ctx, "/api/join", joinHandler, NULL);
     mg_set_request_handler(ctx, "/api/status", statusHandler, NULL);
     mg_set_request_handler(ctx, "/api/cancel", cancelHandler, NULL);
+    mg_set_request_handler(ctx, "/api/verify", verifyHandler, NULL);
 
-    /* Staff Operations APIs */
+    /* Staff Operations & Analytics APIs */
     mg_set_request_handler(ctx, "/api/queue", queueHandler, NULL);
     mg_set_request_handler(ctx, "/api/call-next", callNextHandler, NULL);
     mg_set_request_handler(ctx, "/api/serve", serveHandler, NULL);
@@ -1481,6 +2171,7 @@ int main(void)
     mg_set_request_handler(ctx, "/api/pause", pauseHandler, NULL);
     mg_set_request_handler(ctx, "/api/resume", resumeHandler, NULL);
     mg_set_request_handler(ctx, "/api/service/counters", countersHandler, NULL);
+    mg_set_request_handler(ctx, "/api/analytics", analyticsHandler, NULL);
 
     /* Real-time WebSocket endpoint */
     mg_set_websocket_handler(ctx, "/ws",
@@ -1496,16 +2187,12 @@ int main(void)
     printf("Server Status  : RUNNING\n");
     printf("Student Site   : http://localhost:%s\n", port);
     printf("Staff Panel    : http://localhost:%s/staff.html\n", port);
+    printf("Admin Analytics: http://localhost:%s/admin.html\n", port);
     printf("Live Updates   : ws://localhost:%s/ws\n", port);
     printf("Staff Auth     : %s\n",
-           isStaffAuthEnabled() ? "ENABLED (QUEUELESS_STAFF_KEY)" : "DISABLED (local dev mode)");
-    printf("----------------------------------------------\n");
-    printf("GET  /api/services   POST /api/join\n");
-    printf("GET  /api/status     POST /api/cancel\n");
-    printf("GET  /api/queue      POST /api/call-next\n");
-    printf("POST /api/serve      POST /api/skip\n");
-    printf("POST /api/pause      POST /api/resume\n");
-    printf("POST /api/service/counters\n");
+           isStaffAuthEnabled() ? "ENABLED" : "LOCAL DEV MODE");
+    printf("Require Login  : %s\n",
+           isRequireAuthEnabled() ? "YES" : "OPTIONAL");
     printf("==============================================\n");
     printf("\nPress ENTER to stop the server...\n");
     fflush(stdout);
@@ -1513,8 +2200,6 @@ int main(void)
     getchar();
 
     mg_stop(ctx);
-
     printf("\nQueueLess server stopped.\n");
-
     return 0;
 }
