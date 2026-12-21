@@ -17,7 +17,8 @@ int main()
         printf("2. Display Queue\n");
         printf("3. Call Next Student\n");
         printf("4. Cancel Token\n");
-        printf("5. Exit\n");
+        printf("5. Estimate Waiting Time\n");
+        printf("6. Exit\n");
 
         printf("--------------------------------\n");
         printf("Enter your choice: ");
@@ -53,6 +54,10 @@ int main()
                 break;
 
             case 5:
+                estimateWaitingTime();
+                break;
+
+            case 6:
                 printf("\nThank you for using QueueLess!\n");
                 return 0;
 

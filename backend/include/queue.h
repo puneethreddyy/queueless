@@ -3,6 +3,7 @@
 #define QUEUE_H
 
 #define MAX_STUDENTS 100
+#define AVG_SERVICE_TIME 3
 
 typedef struct
 {
@@ -15,5 +16,6 @@ void joinQueue();
 void displayQueue();
 void callNext();
 void cancelToken();
+void estimateWaitingTime();
 
 #endif

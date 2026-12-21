@@ -109,3 +109,57 @@ void cancelToken()
         printf("\nToken not found!\n");
     }
 }
+
+void estimateWaitingTime()
+{
+    int tokenNumber;
+    int found = 0;
+    int peopleAhead = 0;
+
+    printf("\nEnter your token number (example: 3): ");
+
+    if (scanf("%d", &tokenNumber) != 1)
+    {
+        printf("Invalid input!\n");
+        return;
+    }
+
+    for (int i = 0; i < totalStudents; i++)
+    {
+        if (students[i].number == tokenNumber)
+        {
+            found = 1;
+
+            if (students[i].active == 0)
+            {
+                printf("\nThis token is already served or cancelled.\n");
+                return;
+            }
+
+            for (int j = 0; j < i; j++)
+            {
+                if (students[j].active == 1)
+                {
+                    peopleAhead++;
+                }
+            }
+
+            int waitingTime = peopleAhead * AVG_SERVICE_TIME;
+
+            printf("\n===== WAITING TIME ESTIMATE =====\n");
+            printf("Your Token: %s\n", students[i].token);
+            printf("People Ahead: %d\n", peopleAhead);
+            printf("Average Service Time: %d minutes\n",
+                   AVG_SERVICE_TIME);
+            printf("Estimated Waiting Time: %d minutes\n",
+                   waitingTime);
+
+            return;
+        }
+    }
+
+    if (found == 0)
+    {
+        printf("\nToken not found!\n");
+    }
+}
