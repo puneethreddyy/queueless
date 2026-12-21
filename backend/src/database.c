@@ -45,15 +45,30 @@ int initDatabase(void)
     if (!openDatabase(&db))
         return 0;
 
-    const char *sql =
+    const char *studentsSql =
         "CREATE TABLE IF NOT EXISTS students ("
         "number INTEGER PRIMARY KEY,"
         "token TEXT NOT NULL,"
         "active INTEGER NOT NULL);";
 
-    if (sqlite3_exec(db, sql, NULL, NULL, &errorMessage) != SQLITE_OK)
+    if (sqlite3_exec(db, studentsSql, NULL, NULL, &errorMessage) != SQLITE_OK)
     {
-        printf("SQL error: %s\n", errorMessage ? errorMessage : "unknown");
+        printf("SQL error (students): %s\n",
+               errorMessage ? errorMessage : "unknown");
+        sqlite3_free(errorMessage);
+        sqlite3_close(db);
+        return 0;
+    }
+
+    const char *settingsSql =
+        "CREATE TABLE IF NOT EXISTS queue_settings ("
+        "key TEXT PRIMARY KEY,"
+        "value TEXT NOT NULL);";
+
+    if (sqlite3_exec(db, settingsSql, NULL, NULL, &errorMessage) != SQLITE_OK)
+    {
+        printf("SQL error (queue_settings): %s\n",
+               errorMessage ? errorMessage : "unknown");
         sqlite3_free(errorMessage);
         sqlite3_close(db);
         return 0;
@@ -208,6 +223,81 @@ int loadStudentsFromDatabase(Student students[], int maxStudents,
     }
 
     *nextNumber = largestNumber + 1;
+
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return 1;
+}
+
+int saveQueuePausedState(int paused)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *statement = NULL;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "INSERT INTO queue_settings (key, value) VALUES ('paused', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK)
+    {
+        printf("Prepare error (save paused): %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return 0;
+    }
+
+    sqlite3_bind_text(statement, 1, paused ? "1" : "0", -1, SQLITE_STATIC);
+
+    int stepResult = sqlite3_step(statement);
+    if (stepResult != SQLITE_DONE)
+    {
+        printf("Step error (save paused): %s\n", sqlite3_errmsg(db));
+    }
+
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return stepResult == SQLITE_DONE;
+}
+
+int loadQueuePausedState(int *paused)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *statement = NULL;
+
+    if (paused == NULL)
+        return 0;
+
+    *paused = 0;
+
+    if (!openDatabase(&db))
+        return 0;
+
+    const char *sql =
+        "SELECT value FROM queue_settings WHERE key = 'paused';";
+
+    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK)
+    {
+        printf("Prepare error (load paused): %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return 0;
+    }
+
+    int rc = sqlite3_step(statement);
+    if (rc == SQLITE_ROW)
+    {
+        const unsigned char *value = sqlite3_column_text(statement, 0);
+        if (value != NULL && value[0] == '1')
+            *paused = 1;
+    }
+    else if (rc != SQLITE_DONE)
+    {
+        printf("Step error (load paused): %s\n", sqlite3_errmsg(db));
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        return 0;
+    }
 
     sqlite3_finalize(statement);
     sqlite3_close(db);

@@ -16,6 +16,7 @@ static int lockInitialized = 0;
 static Student students[MAX_STUDENTS];
 static int totalStudents = 0;
 static int nextNumber = 1;
+static int queuePaused = 0;
 
 static void initQueueLock(void)
 {
@@ -74,7 +75,7 @@ static int countWaitingAheadLocked(int index)
     return count;
 }
 
-/* Initialize queue and load saved records */
+/* Initialize queue and load saved records and pause state */
 int initializeQueue(void)
 {
     initQueueLock();
@@ -85,13 +86,16 @@ int initializeQueue(void)
     lockQueue();
     int loaded = loadStudentsFromDatabase(students, MAX_STUDENTS,
                                           &totalStudents, &nextNumber);
+    int pausedOk = loadQueuePausedState(&queuePaused);
     int loadedCount = totalStudents;
+    int pausedState = queuePaused;
     unlockQueue();
 
-    if (!loaded)
+    if (!loaded || !pausedOk)
         return 0;
 
-    printf("Loaded %d previous queue records.\n", loadedCount);
+    printf("Loaded %d previous queue records. Queue state: %s.\n",
+           loadedCount, pausedState ? "PAUSED" : "OPEN");
     return 1;
 }
 
@@ -102,6 +106,12 @@ int createQueueToken(Student *created, int *peopleAhead)
         return QUEUE_ERROR;
 
     lockQueue();
+
+    if (queuePaused)
+    {
+        unlockQueue();
+        return QUEUE_PAUSED;
+    }
 
     if (totalStudents >= MAX_STUDENTS)
     {
@@ -163,6 +173,12 @@ int getQueueStatus(int tokenNumber, Student *result, int *peopleAhead)
                 return QUEUE_ALREADY_CANCELLED;
             }
 
+            if (students[i].active == TOKEN_SKIPPED)
+            {
+                unlockQueue();
+                return QUEUE_ALREADY_SKIPPED;
+            }
+
             if (students[i].active == TOKEN_WAITING)
             {
                 *peopleAhead = countWaitingAheadLocked(i);
@@ -179,7 +195,7 @@ int getQueueStatus(int tokenNumber, Student *result, int *peopleAhead)
     return QUEUE_NOT_FOUND;
 }
 
-/* Cancel a waiting token and persist TOKEN_CANCELLED in SQLite */
+/* Cancel a waiting or skipped token and persist TOKEN_CANCELLED in SQLite */
 int cancelQueueToken(int tokenNumber, Student *cancelled)
 {
     if (tokenNumber <= 0)
@@ -207,7 +223,8 @@ int cancelQueueToken(int tokenNumber, Student *cancelled)
                 return QUEUE_ALREADY_CANCELLED;
             }
 
-            if (students[i].active != TOKEN_WAITING)
+            if (students[i].active != TOKEN_WAITING &&
+                students[i].active != TOKEN_SKIPPED)
             {
                 unlockQueue();
                 return QUEUE_ERROR;
@@ -263,6 +280,171 @@ int callNextToken(Student *called)
     return QUEUE_EMPTY;
 }
 
+/* Serve a specific waiting or skipped token */
+int serveQueueToken(int tokenNumber, Student *served)
+{
+    if (tokenNumber <= 0)
+        return QUEUE_ERROR;
+
+    lockQueue();
+
+    for (int i = 0; i < totalStudents; i++)
+    {
+        if (students[i].number == tokenNumber)
+        {
+            if (students[i].active == TOKEN_SERVED)
+            {
+                if (served != NULL)
+                    *served = students[i];
+                unlockQueue();
+                return QUEUE_ALREADY_SERVED;
+            }
+
+            if (students[i].active == TOKEN_CANCELLED)
+            {
+                if (served != NULL)
+                    *served = students[i];
+                unlockQueue();
+                return QUEUE_ALREADY_CANCELLED;
+            }
+
+            if (students[i].active != TOKEN_WAITING &&
+                students[i].active != TOKEN_SKIPPED)
+            {
+                unlockQueue();
+                return QUEUE_ERROR;
+            }
+
+            if (!updateStudentInDatabase(tokenNumber, TOKEN_SERVED))
+            {
+                unlockQueue();
+                return QUEUE_ERROR;
+            }
+
+            students[i].active = TOKEN_SERVED;
+
+            if (served != NULL)
+                *served = students[i];
+
+            unlockQueue();
+            return QUEUE_OK;
+        }
+    }
+
+    unlockQueue();
+    return QUEUE_NOT_FOUND;
+}
+
+/* Skip a waiting token so the next student moves forward */
+int skipQueueToken(int tokenNumber, Student *skipped)
+{
+    if (tokenNumber <= 0)
+        return QUEUE_ERROR;
+
+    lockQueue();
+
+    for (int i = 0; i < totalStudents; i++)
+    {
+        if (students[i].number == tokenNumber)
+        {
+            if (students[i].active == TOKEN_SERVED)
+            {
+                if (skipped != NULL)
+                    *skipped = students[i];
+                unlockQueue();
+                return QUEUE_ALREADY_SERVED;
+            }
+
+            if (students[i].active == TOKEN_CANCELLED)
+            {
+                if (skipped != NULL)
+                    *skipped = students[i];
+                unlockQueue();
+                return QUEUE_ALREADY_CANCELLED;
+            }
+
+            if (students[i].active == TOKEN_SKIPPED)
+            {
+                if (skipped != NULL)
+                    *skipped = students[i];
+                unlockQueue();
+                return QUEUE_ALREADY_SKIPPED;
+            }
+
+            if (students[i].active != TOKEN_WAITING)
+            {
+                unlockQueue();
+                return QUEUE_ERROR;
+            }
+
+            if (!updateStudentInDatabase(tokenNumber, TOKEN_SKIPPED))
+            {
+                unlockQueue();
+                return QUEUE_ERROR;
+            }
+
+            students[i].active = TOKEN_SKIPPED;
+
+            if (skipped != NULL)
+                *skipped = students[i];
+
+            unlockQueue();
+            return QUEUE_OK;
+        }
+    }
+
+    unlockQueue();
+    return QUEUE_NOT_FOUND;
+}
+
+/* Pause or resume accepting new queue tokens (persisted in SQLite) */
+int setQueuePaused(int paused)
+{
+    int normalized = paused ? 1 : 0;
+
+    lockQueue();
+    if (!saveQueuePausedState(normalized))
+    {
+        unlockQueue();
+        return QUEUE_ERROR;
+    }
+
+    queuePaused = normalized;
+    unlockQueue();
+    return QUEUE_OK;
+}
+
+int isQueuePaused(void)
+{
+    lockQueue();
+    int state = queuePaused;
+    unlockQueue();
+    return state;
+}
+
+/* Copy current queue records safely under lock for API responses */
+int getQueueSnapshot(Student outStudents[], int maxOut,
+                     int *outCount, int *outPaused)
+{
+    if (outStudents == NULL || outCount == NULL || outPaused == NULL ||
+        maxOut <= 0)
+    {
+        return QUEUE_ERROR;
+    }
+
+    lockQueue();
+    int count = totalStudents < maxOut ? totalStudents : maxOut;
+    for (int i = 0; i < count; i++)
+    {
+        outStudents[i] = students[i];
+    }
+    *outCount = count;
+    *outPaused = queuePaused;
+    unlockQueue();
+
+    return QUEUE_OK;
+}
+
 /* Join queue using console */
 void joinQueue(void)
 {
@@ -270,6 +452,12 @@ void joinQueue(void)
     int peopleAhead = 0;
 
     int rc = createQueueToken(&newStudent, &peopleAhead);
+    if (rc == QUEUE_PAUSED)
+    {
+        printf("Queue is currently paused by staff.\n");
+        return;
+    }
+
     if (rc == QUEUE_FULL)
     {
         printf("Queue is full! Please try again later.\n");
@@ -296,6 +484,9 @@ void displayQueue(void)
     int position = 1;
 
     lockQueue();
+    if (queuePaused)
+        printf("[QUEUE IS PAUSED]\n");
+
     for (int i = 0; i < totalStudents; i++)
     {
         if (students[i].active == TOKEN_WAITING)
@@ -394,6 +585,13 @@ void estimateWaitingTime(void)
     if (status == QUEUE_ALREADY_CANCELLED)
     {
         printf("Token %s has already been cancelled!\n", result.token);
+        return;
+    }
+
+    if (status == QUEUE_ALREADY_SKIPPED)
+    {
+        printf("Token %s was skipped by staff. Please check at the counter!\n",
+               result.token);
         return;
     }
 

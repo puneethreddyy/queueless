@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,76 @@
 #define MAX_TOKEN_LEN 32
 #define MAX_BODY_LEN  256
 
-/* Send a JSON HTTP response with Content-Length and no-store caching */
+/* ---------- Growable JSON buffer (avoids truncation for /api/queue) ---------- */
+typedef struct
+{
+    char *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} JsonBuf;
+
+static int jsonBufInit(JsonBuf *buf, size_t initialCap)
+{
+    buf->data = (char *)malloc(initialCap);
+    buf->len = 0;
+    buf->cap = buf->data ? initialCap : 0;
+    buf->failed = buf->data ? 0 : 1;
+    if (buf->data)
+        buf->data[0] = '\0';
+    return !buf->failed;
+}
+
+static void jsonBufFree(JsonBuf *buf)
+{
+    free(buf->data);
+    buf->data = NULL;
+    buf->len = 0;
+    buf->cap = 0;
+}
+
+static int jsonBufAppendf(JsonBuf *buf, const char *fmt, ...)
+{
+    if (buf->failed)
+        return 0;
+
+    va_list args;
+    va_start(args, fmt);
+    int needed = vsnprintf(NULL, 0, fmt, args);
+    va_end(args);
+
+    if (needed < 0)
+    {
+        buf->failed = 1;
+        return 0;
+    }
+
+    size_t required = buf->len + (size_t)needed + 1;
+    if (required > buf->cap)
+    {
+        size_t newCap = buf->cap ? buf->cap * 2 : 1024;
+        while (newCap < required)
+            newCap *= 2;
+
+        char *resized = (char *)realloc(buf->data, newCap);
+        if (!resized)
+        {
+            buf->failed = 1;
+            return 0;
+        }
+        buf->data = resized;
+        buf->cap = newCap;
+    }
+
+    va_start(args, fmt);
+    vsnprintf(buf->data + buf->len, (size_t)needed + 1, fmt, args);
+    va_end(args);
+
+    buf->len += (size_t)needed;
+    return 1;
+}
+
+/* ---------- HTTP response & staff authorization helpers ---------- */
 static int sendJson(struct mg_connection *conn, int statusCode,
                     const char *statusText, const char *body)
 {
@@ -29,13 +99,55 @@ static int sendJson(struct mg_connection *conn, int statusCode,
     return statusCode;
 }
 
-/*
- * Strictly validate token format:
- *   - Must start with uppercase "QL"
- *   - Followed by at least 3 ASCII digits (e.g. QL001, QL042, QL1000)
- *   - No spaces, signs, or extra characters
- *   - Numeric value must be between 1 and INT_MAX
- */
+static int isStaffAuthEnabled(void)
+{
+    const char *key = getenv("QUEUELESS_STAFF_KEY");
+    return key != NULL && key[0] != '\0';
+}
+
+/* Constant-time string comparison for staff key validation */
+static int secureEquals(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL)
+        return 0;
+
+    size_t lenA = strlen(a);
+    size_t lenB = strlen(b);
+    size_t maxLen = lenA > lenB ? lenA : lenB;
+    unsigned char diff = (lenA == lenB) ? 0 : 1;
+
+    for (size_t i = 0; i < maxLen; i++)
+    {
+        unsigned char ca = i < lenA ? (unsigned char)a[i] : 0;
+        unsigned char cb = i < lenB ? (unsigned char)b[i] : 0;
+        diff |= (unsigned char)(ca ^ cb);
+    }
+
+    return diff == 0;
+}
+
+static int isStaffAuthorized(struct mg_connection *conn)
+{
+    const char *configuredKey = getenv("QUEUELESS_STAFF_KEY");
+    if (configuredKey == NULL || configuredKey[0] == '\0')
+        return 1;
+
+    const char *providedKey = mg_get_header(conn, "X-Staff-Key");
+    return secureEquals(configuredKey, providedKey);
+}
+
+static int requireStaffAuth(struct mg_connection *conn)
+{
+    if (isStaffAuthorized(conn))
+        return 1;
+
+    sendJson(conn, 401, "Unauthorized",
+             "{\"success\":false,\"authRequired\":true,"
+             "\"error\":\"Staff authorization required\"}");
+    return 0;
+}
+
+/* ---------- Token parsing helpers ---------- */
 static int parseTokenString(const char *token, int *outNumber)
 {
     if (token == NULL || outNumber == NULL)
@@ -70,7 +182,6 @@ static int parseTokenString(const char *token, int *outNumber)
     return 1;
 }
 
-/* Extract "token" string value from a small JSON object body */
 static int extractTokenFromJsonBody(const char *body, char *out, size_t outSize)
 {
     const char *key = strstr(body, "\"token\"");
@@ -108,14 +219,6 @@ static int extractTokenFromJsonBody(const char *body, char *out, size_t outSize)
     return i > 0 ? 1 : 0;
 }
 
-/*
- * Read token from ?token=... query parameter.
- * For POST endpoints, falls back to reading {"token":"..."} from the body.
- * Return values:
- *   1 = found
- *   0 = missing or empty
- *  -1 = too long / malformed
- */
 static int extractTokenFromRequest(struct mg_connection *conn,
                                    const struct mg_request_info *request,
                                    int allowJsonBody,
@@ -157,7 +260,6 @@ static int extractTokenFromRequest(struct mg_connection *conn,
     if (totalRead == 0)
         return 0;
 
-    /* Reject request bodies larger than MAX_BODY_LEN */
     char extraByte;
     if (totalRead == MAX_BODY_LEN && mg_read(conn, &extraByte, 1) > 0)
         return -1;
@@ -171,13 +273,41 @@ static int extractTokenFromRequest(struct mg_connection *conn,
     return jsonRc;
 }
 
-/* API 1: Generate a new queue token */
+/* Shared helper to validate method + extract & parse a token param/body */
+static int parseValidatedToken(struct mg_connection *conn,
+                               const struct mg_request_info *request,
+                               int allowJsonBody,
+                               int *outTokenNumber)
+{
+    char token[MAX_TOKEN_LEN] = {0};
+    int extractRc = extractTokenFromRequest(conn, request, allowJsonBody,
+                                            token, sizeof(token));
+
+    if (extractRc == 0)
+    {
+        sendJson(conn, 400, "Bad Request",
+                 "{\"success\":false,\"error\":\"Token is required\"}");
+        return 0;
+    }
+
+    if (extractRc < 0 || !parseTokenString(token, outTokenNumber))
+    {
+        sendJson(conn, 400, "Bad Request",
+                 "{\"success\":false,\"error\":\"Invalid token format. Expected format: QL001\"}");
+        return 0;
+    }
+
+    return 1;
+}
+
+/* ---------- Student APIs ---------- */
+
+/* POST /api/join — Generate a new queue token */
 static int joinHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
-
     if (strcmp(request->request_method, "POST") != 0)
     {
         return sendJson(conn, 405, "Method Not Allowed",
@@ -187,6 +317,13 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
     Student created;
     int peopleAhead = 0;
     int rc = createQueueToken(&created, &peopleAhead);
+
+    if (rc == QUEUE_PAUSED)
+    {
+        return sendJson(conn, 503, "Service Unavailable",
+                        "{\"success\":false,\"paused\":true,"
+                        "\"error\":\"Queue is currently paused by staff\"}");
+    }
 
     if (rc == QUEUE_FULL)
     {
@@ -205,51 +342,33 @@ static int joinHandler(struct mg_connection *conn, void *cbdata)
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
-             "\"status\":\"waiting\",\"peopleAhead\":%d,\"estimatedWait\":%d}",
+             "\"status\":\"waiting\",\"peopleAhead\":%d,"
+             "\"estimatedWait\":%d,\"paused\":false}",
              created.token, created.number, peopleAhead, estimatedWait);
 
     return sendJson(conn, 200, "OK", response);
 }
 
-/* API 2: Check queue status */
+/* GET /api/status?token=QL001 — Check queue status */
 static int statusHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
-
     if (strcmp(request->request_method, "GET") != 0)
     {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"GET method required\"}");
     }
 
-    char token[MAX_TOKEN_LEN] = {0};
-    int extractRc = extractTokenFromRequest(conn, request, 0,
-                                            token, sizeof(token));
-
-    if (extractRc == 0)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Token is required\"}");
-    }
-
-    if (extractRc < 0)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Invalid token format\"}");
-    }
-
     int tokenNumber = 0;
-    if (!parseTokenString(token, &tokenNumber))
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Invalid token format. Expected format: QL001\"}");
-    }
+    if (!parseValidatedToken(conn, request, 0, &tokenNumber))
+        return 1;
 
     Student result;
     int peopleAhead = 0;
     int status = getQueueStatus(tokenNumber, &result, &peopleAhead);
+    int paused = isQueuePaused();
 
     if (status == QUEUE_NOT_FOUND)
     {
@@ -263,8 +382,9 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
     {
         snprintf(response, sizeof(response),
                  "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
-                 "\"status\":\"served\",\"peopleAhead\":0,\"estimatedWait\":0}",
-                 result.token, result.number);
+                 "\"status\":\"served\",\"peopleAhead\":0,"
+                 "\"estimatedWait\":0,\"paused\":%s}",
+                 result.token, result.number, paused ? "true" : "false");
         return sendJson(conn, 200, "OK", response);
     }
 
@@ -272,8 +392,19 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
     {
         snprintf(response, sizeof(response),
                  "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
-                 "\"status\":\"cancelled\",\"peopleAhead\":0,\"estimatedWait\":0}",
-                 result.token, result.number);
+                 "\"status\":\"cancelled\",\"peopleAhead\":0,"
+                 "\"estimatedWait\":0,\"paused\":%s}",
+                 result.token, result.number, paused ? "true" : "false");
+        return sendJson(conn, 200, "OK", response);
+    }
+
+    if (status == QUEUE_ALREADY_SKIPPED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
+                 "\"status\":\"skipped\",\"peopleAhead\":0,"
+                 "\"estimatedWait\":0,\"paused\":%s}",
+                 result.token, result.number, paused ? "true" : "false");
         return sendJson(conn, 200, "OK", response);
     }
 
@@ -287,47 +418,29 @@ static int statusHandler(struct mg_connection *conn, void *cbdata)
 
     snprintf(response, sizeof(response),
              "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
-             "\"status\":\"waiting\",\"peopleAhead\":%d,\"estimatedWait\":%d}",
-             result.token, result.number, peopleAhead, estimatedWait);
+             "\"status\":\"waiting\",\"peopleAhead\":%d,"
+             "\"estimatedWait\":%d,\"paused\":%s}",
+             result.token, result.number, peopleAhead, estimatedWait,
+             paused ? "true" : "false");
 
     return sendJson(conn, 200, "OK", response);
 }
 
-/* API 3: Cancel a waiting queue token */
+/* POST /api/cancel — Cancel a waiting or skipped queue token */
 static int cancelHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
-
     if (strcmp(request->request_method, "POST") != 0)
     {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
     }
 
-    char token[MAX_TOKEN_LEN] = {0};
-    int extractRc = extractTokenFromRequest(conn, request, 1,
-                                            token, sizeof(token));
-
-    if (extractRc == 0)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Token is required\"}");
-    }
-
-    if (extractRc < 0)
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Invalid token format\"}");
-    }
-
     int tokenNumber = 0;
-    if (!parseTokenString(token, &tokenNumber))
-    {
-        return sendJson(conn, 400, "Bad Request",
-                        "{\"success\":false,\"error\":\"Invalid token format. Expected format: QL001\"}");
-    }
+    if (!parseValidatedToken(conn, request, 1, &tokenNumber))
+        return 1;
 
     Student cancelled;
     memset(&cancelled, 0, sizeof(cancelled));
@@ -374,18 +487,155 @@ static int cancelHandler(struct mg_connection *conn, void *cbdata)
     return sendJson(conn, 200, "OK", response);
 }
 
-/* API 4: Call the next waiting token and mark it as served */
+/* ---------- Staff Operations APIs ---------- */
+
+/* GET /api/queue — Full queue snapshot for Staff Dashboard */
+static int queueHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "GET") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"GET method required\"}");
+    }
+
+    if (!requireStaffAuth(conn))
+        return 1;
+
+    Student snapshot[MAX_STUDENTS];
+    int count = 0;
+    int paused = 0;
+
+    if (getQueueSnapshot(snapshot, MAX_STUDENTS, &count, &paused) != QUEUE_OK)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not load queue\"}");
+    }
+
+    int waitingCount = 0;
+    int servedCount = 0;
+    int cancelledCount = 0;
+    int skippedCount = 0;
+
+    for (int i = 0; i < count; i++)
+    {
+        if (snapshot[i].active == TOKEN_WAITING) waitingCount++;
+        else if (snapshot[i].active == TOKEN_SERVED) servedCount++;
+        else if (snapshot[i].active == TOKEN_CANCELLED) cancelledCount++;
+        else if (snapshot[i].active == TOKEN_SKIPPED) skippedCount++;
+    }
+
+    JsonBuf json;
+    if (!jsonBufInit(&json, 2048))
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Memory allocation failed\"}");
+    }
+
+    jsonBufAppendf(&json,
+                   "{\"success\":true,\"paused\":%s,\"authRequired\":%s,"
+                   "\"avgServiceTime\":%d,"
+                   "\"counts\":{\"waiting\":%d,\"served\":%d,"
+                   "\"cancelled\":%d,\"skipped\":%d,\"total\":%d},",
+                   paused ? "true" : "false",
+                   isStaffAuthEnabled() ? "true" : "false",
+                   AVG_SERVICE_TIME,
+                   waitingCount, servedCount, cancelledCount,
+                   skippedCount, count);
+
+    /* Active waiting tokens in queue order */
+    jsonBufAppendf(&json, "\"activeQueue\":[");
+    int position = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (snapshot[i].active != TOKEN_WAITING)
+            continue;
+
+        if (position > 0)
+            jsonBufAppendf(&json, ",");
+
+        int peopleAhead = position;
+        int estimatedWait = peopleAhead * AVG_SERVICE_TIME;
+        position++;
+
+        jsonBufAppendf(&json,
+                       "{\"number\":%d,\"token\":\"%s\",\"status\":\"waiting\","
+                       "\"position\":%d,\"peopleAhead\":%d,\"estimatedWait\":%d}",
+                       snapshot[i].number, snapshot[i].token,
+                       position, peopleAhead, estimatedWait);
+    }
+    jsonBufAppendf(&json, "],");
+
+    /* Skipped tokens */
+    jsonBufAppendf(&json, "\"skipped\":[");
+    int emitted = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (snapshot[i].active != TOKEN_SKIPPED)
+            continue;
+
+        if (emitted > 0)
+            jsonBufAppendf(&json, ",");
+
+        jsonBufAppendf(&json,
+                       "{\"number\":%d,\"token\":\"%s\",\"status\":\"skipped\"}",
+                       snapshot[i].number, snapshot[i].token);
+        emitted++;
+    }
+    jsonBufAppendf(&json, "],");
+
+    /* Completed tokens (served + cancelled), most recent first */
+    jsonBufAppendf(&json, "\"completed\":[");
+    emitted = 0;
+    for (int i = count - 1; i >= 0; i--)
+    {
+        if (snapshot[i].active != TOKEN_SERVED &&
+            snapshot[i].active != TOKEN_CANCELLED)
+        {
+            continue;
+        }
+
+        if (emitted > 0)
+            jsonBufAppendf(&json, ",");
+
+        const char *statusStr =
+            snapshot[i].active == TOKEN_SERVED ? "served" : "cancelled";
+
+        jsonBufAppendf(&json,
+                       "{\"number\":%d,\"token\":\"%s\",\"status\":\"%s\"}",
+                       snapshot[i].number, snapshot[i].token, statusStr);
+        emitted++;
+    }
+    jsonBufAppendf(&json, "]}");
+
+    if (json.failed)
+    {
+        jsonBufFree(&json);
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not format queue response\"}");
+    }
+
+    sendJson(conn, 200, "OK", json.data);
+    jsonBufFree(&json);
+    return 1;
+}
+
+/* POST /api/call-next — Call the next waiting token and mark it as served */
 static int callNextHandler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
 
     const struct mg_request_info *request = mg_get_request_info(conn);
-
     if (strcmp(request->request_method, "POST") != 0)
     {
         return sendJson(conn, 405, "Method Not Allowed",
                         "{\"success\":false,\"error\":\"POST method required\"}");
     }
+
+    if (!requireStaffAuth(conn))
+        return 1;
 
     Student called;
     int rc = callNextToken(&called);
@@ -410,6 +660,195 @@ static int callNextHandler(struct mg_connection *conn, void *cbdata)
              called.token, called.number, called.token);
 
     return sendJson(conn, 200, "OK", response);
+}
+
+/* POST /api/serve — Mark a specific waiting or skipped token as served */
+static int serveHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    if (!requireStaffAuth(conn))
+        return 1;
+
+    int tokenNumber = 0;
+    if (!parseValidatedToken(conn, request, 1, &tokenNumber))
+        return 1;
+
+    Student served;
+    memset(&served, 0, sizeof(served));
+
+    int rc = serveQueueToken(tokenNumber, &served);
+
+    if (rc == QUEUE_NOT_FOUND)
+    {
+        return sendJson(conn, 404, "Not Found",
+                        "{\"success\":false,\"error\":\"Token not found\"}");
+    }
+
+    char response[256];
+
+    if (rc == QUEUE_ALREADY_SERVED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,\"token\":\"%s\",\"status\":\"served\","
+                 "\"error\":\"Token has already been served\"}",
+                 served.token);
+        return sendJson(conn, 409, "Conflict", response);
+    }
+
+    if (rc == QUEUE_ALREADY_CANCELLED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,\"token\":\"%s\",\"status\":\"cancelled\","
+                 "\"error\":\"Cannot serve a cancelled token\"}",
+                 served.token);
+        return sendJson(conn, 409, "Conflict", response);
+    }
+
+    if (rc != QUEUE_OK)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not mark token as served\"}");
+    }
+
+    snprintf(response, sizeof(response),
+             "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
+             "\"status\":\"served\",\"message\":\"Token marked as served\"}",
+             served.token, served.number);
+
+    return sendJson(conn, 200, "OK", response);
+}
+
+/* POST /api/skip — Skip a waiting token */
+static int skipHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    if (!requireStaffAuth(conn))
+        return 1;
+
+    int tokenNumber = 0;
+    if (!parseValidatedToken(conn, request, 1, &tokenNumber))
+        return 1;
+
+    Student skipped;
+    memset(&skipped, 0, sizeof(skipped));
+
+    int rc = skipQueueToken(tokenNumber, &skipped);
+
+    if (rc == QUEUE_NOT_FOUND)
+    {
+        return sendJson(conn, 404, "Not Found",
+                        "{\"success\":false,\"error\":\"Token not found\"}");
+    }
+
+    char response[256];
+
+    if (rc == QUEUE_ALREADY_SERVED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,\"token\":\"%s\",\"status\":\"served\","
+                 "\"error\":\"Cannot skip a served token\"}",
+                 skipped.token);
+        return sendJson(conn, 409, "Conflict", response);
+    }
+
+    if (rc == QUEUE_ALREADY_CANCELLED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,\"token\":\"%s\",\"status\":\"cancelled\","
+                 "\"error\":\"Cannot skip a cancelled token\"}",
+                 skipped.token);
+        return sendJson(conn, 409, "Conflict", response);
+    }
+
+    if (rc == QUEUE_ALREADY_SKIPPED)
+    {
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,\"token\":\"%s\",\"status\":\"skipped\","
+                 "\"error\":\"Token is already skipped\"}",
+                 skipped.token);
+        return sendJson(conn, 409, "Conflict", response);
+    }
+
+    if (rc != QUEUE_OK)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not skip token\"}");
+    }
+
+    snprintf(response, sizeof(response),
+             "{\"success\":true,\"token\":\"%s\",\"number\":%d,"
+             "\"status\":\"skipped\",\"message\":\"Token skipped\"}",
+             skipped.token, skipped.number);
+
+    return sendJson(conn, 200, "OK", response);
+}
+
+/* POST /api/pause — Pause accepting new queue joins */
+static int pauseHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    if (!requireStaffAuth(conn))
+        return 1;
+
+    if (setQueuePaused(1) != QUEUE_OK)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not pause queue\"}");
+    }
+
+    return sendJson(conn, 200, "OK",
+                    "{\"success\":true,\"paused\":true,"
+                    "\"message\":\"Queue paused\"}");
+}
+
+/* POST /api/resume — Resume accepting new queue joins */
+static int resumeHandler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+
+    const struct mg_request_info *request = mg_get_request_info(conn);
+    if (strcmp(request->request_method, "POST") != 0)
+    {
+        return sendJson(conn, 405, "Method Not Allowed",
+                        "{\"success\":false,\"error\":\"POST method required\"}");
+    }
+
+    if (!requireStaffAuth(conn))
+        return 1;
+
+    if (setQueuePaused(0) != QUEUE_OK)
+    {
+        return sendJson(conn, 500, "Internal Server Error",
+                        "{\"success\":false,\"error\":\"Could not resume queue\"}");
+    }
+
+    return sendJson(conn, 200, "OK",
+                    "{\"success\":true,\"paused\":false,"
+                    "\"message\":\"Queue resumed\"}");
 }
 
 int main(void)
@@ -443,22 +882,34 @@ int main(void)
         return 1;
     }
 
-    /* Register API endpoints */
+    /* Student API endpoints */
     mg_set_request_handler(ctx, "/api/join", joinHandler, NULL);
     mg_set_request_handler(ctx, "/api/status", statusHandler, NULL);
     mg_set_request_handler(ctx, "/api/cancel", cancelHandler, NULL);
-    mg_set_request_handler(ctx, "/api/call-next", callNextHandler, NULL);
 
-    printf("\n====================================\n");
-    printf("       QUEUELESS WEB SERVER\n");
-    printf("====================================\n");
-    printf("Server Status : RUNNING\n");
-    printf("Website       : http://localhost:%s\n", port);
-    printf("Join API      : POST /api/join\n");
-    printf("Status API    : GET  /api/status?token=QL001\n");
-    printf("Cancel API    : POST /api/cancel?token=QL001\n");
-    printf("Call Next API : POST /api/call-next\n");
-    printf("====================================\n");
+    /* Staff Operations API endpoints */
+    mg_set_request_handler(ctx, "/api/queue", queueHandler, NULL);
+    mg_set_request_handler(ctx, "/api/call-next", callNextHandler, NULL);
+    mg_set_request_handler(ctx, "/api/serve", serveHandler, NULL);
+    mg_set_request_handler(ctx, "/api/skip", skipHandler, NULL);
+    mg_set_request_handler(ctx, "/api/pause", pauseHandler, NULL);
+    mg_set_request_handler(ctx, "/api/resume", resumeHandler, NULL);
+
+    printf("\n==============================================\n");
+    printf("           QUEUELESS WEB SERVER\n");
+    printf("==============================================\n");
+    printf("Server Status  : RUNNING\n");
+    printf("Student Site   : http://localhost:%s\n", port);
+    printf("Staff Panel    : http://localhost:%s/staff.html\n", port);
+    printf("Staff Auth     : %s\n",
+           isStaffAuthEnabled() ? "ENABLED (QUEUELESS_STAFF_KEY)" : "DISABLED (local dev mode)");
+    printf("----------------------------------------------\n");
+    printf("POST /api/join       GET  /api/status\n");
+    printf("POST /api/cancel     GET  /api/queue\n");
+    printf("POST /api/call-next  POST /api/serve\n");
+    printf("POST /api/skip       POST /api/pause\n");
+    printf("POST /api/resume\n");
+    printf("==============================================\n");
     printf("\nPress ENTER to stop the server...\n");
     fflush(stdout);
 

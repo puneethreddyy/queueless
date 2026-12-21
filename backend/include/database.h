@@ -9,5 +9,7 @@ int saveStudentToDatabase(Student student);
 int updateStudentInDatabase(int number, int active);
 int loadStudentsFromDatabase(Student students[], int maxStudents,
                              int *totalStudents, int *nextNumber);
+int saveQueuePausedState(int paused);
+int loadQueuePausedState(int *paused);
 
 #endif

@@ -28,10 +28,15 @@ function Assert-True($condition, $label, $detail) {
     }
 }
 
-function Invoke-Api($method, $url, $jsonBody = $null) {
+function Invoke-Api($method, $url, $jsonBody = $null, $headers = $null) {
     $tempBody = $null
     try {
         $args = @("-s", "-X", $method, "-w", "`n%{http_code}")
+        if ($null -ne $headers) {
+            foreach ($k in $headers.Keys) {
+                $args += @("-H", "$k`: $($headers[$k])")
+            }
+        }
         if ($null -ne $jsonBody) {
             # Write raw JSON to a temp file so Windows PowerShell 5.1 does not strip inner double quotes
             $tempBody = Join-Path $env:TEMP "ql_body_$(Get-Random).json"
@@ -53,9 +58,14 @@ function Invoke-Api($method, $url, $jsonBody = $null) {
     }
 }
 
-function Start-TestServer($dbPath) {
+function Start-TestServer($dbPath, $staffKey = "") {
     $env:QUEUELESS_DB_PATH = $dbPath
     $env:QUEUELESS_PORT = "$Port"
+    if ([string]::IsNullOrEmpty($staffKey)) {
+        Remove-Item Env:QUEUELESS_STAFF_KEY -ErrorAction SilentlyContinue
+    } else {
+        $env:QUEUELESS_STAFF_KEY = $staffKey
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $serverExe
     $psi.WorkingDirectory = $repoRoot
@@ -204,6 +214,73 @@ try {
     Assert-True ($healthCheck.Status -eq 200 -and $healthCheck.Json.status -eq "served") "TEST 7 server still alive with no crash" $healthCheck.Body
 
     # Bonus: Backward compatibility check on a COPY of the real existing database
+    Write-Host "`n--- PHASE 3: Staff Queue APIs (skip, serve, pause/resume, snapshot) ---"
+    $qa = Invoke-Api "POST" "$baseUrl/api/join"
+    $qb = Invoke-Api "POST" "$baseUrl/api/join"
+    $qc = Invoke-Api "POST" "$baseUrl/api/join"
+    # Should be QL005, QL006, QL007
+    $snap1 = Invoke-Api "GET" "$baseUrl/api/queue"
+    Assert-True ($snap1.Status -eq 200 -and $snap1.Json.counts.waiting -eq 3 -and $snap1.Json.paused -eq $false -and $snap1.Json.authRequired -eq $false) "P3 GET /api/queue returns 3 waiting, open, local dev" $snap1.Body
+    Assert-True ($snap1.Json.activeQueue[0].token -eq "QL005" -and $snap1.Json.activeQueue[2].peopleAhead -eq 2) "P3 activeQueue ordered properly" $snap1.Body
+
+    # Skip QL005 -> QL006 becomes position 1 (0 ahead), QL007 becomes 1 ahead
+    $sk1 = Invoke-Api "POST" "$baseUrl/api/skip?token=QL005"
+    $skStatus = Invoke-Api "GET" "$baseUrl/api/status?token=QL005"
+    $skDup = Invoke-Api "POST" "$baseUrl/api/skip?token=QL005"
+    $s6AfterSkip = Invoke-Api "GET" "$baseUrl/api/status?token=QL006"
+    $s7AfterSkip = Invoke-Api "GET" "$baseUrl/api/status?token=QL007"
+    Assert-True ($sk1.Status -eq 200 -and $sk1.Json.status -eq "skipped") "P3 skip QL005 -> 200 skipped" $sk1.Body
+    Assert-True ($skStatus.Status -eq 200 -and $skStatus.Json.status -eq "skipped") "P3 status QL005 is skipped" $skStatus.Body
+    Assert-True ($skDup.Status -eq 409) "P3 double skip QL005 -> 409" $skDup.Body
+    Assert-True ($s6AfterSkip.Json.peopleAhead -eq 0 -and $s7AfterSkip.Json.peopleAhead -eq 1) "P3 waiting queue shifted forward after skip" "$($s6AfterSkip.Body) | $($s7AfterSkip.Body)"
+
+    # Serve skipped QL005 and waiting QL007 directly; reject serving cancelled QL001
+    $srvSkipped = Invoke-Api "POST" "$baseUrl/api/serve?token=QL005"
+    $srvWait = Invoke-Api "POST" "$baseUrl/api/serve" '{"token":"QL007"}'
+    $srvCancelled = Invoke-Api "POST" "$baseUrl/api/serve?token=QL001"
+    $srvAgain = Invoke-Api "POST" "$baseUrl/api/serve?token=QL005"
+    Assert-True ($srvSkipped.Status -eq 200 -and $srvSkipped.Json.status -eq "served") "P3 serve skipped QL005 -> 200" $srvSkipped.Body
+    Assert-True ($srvWait.Status -eq 200 -and $srvWait.Json.status -eq "served") "P3 serve QL007 via JSON -> 200" $srvWait.Body
+    Assert-True ($srvCancelled.Status -eq 409) "P3 serve cancelled QL001 -> 409" $srvCancelled.Body
+    Assert-True ($srvAgain.Status -eq 409) "P3 serve already served QL005 -> 409" $srvAgain.Body
+
+    # Pause queue, verify join is blocked (503), verify pause persists across restart, then resume
+    $pOn = Invoke-Api "POST" "$baseUrl/api/pause"
+    $joinPaused = Invoke-Api "POST" "$baseUrl/api/join"
+    $stPaused = Invoke-Api "GET" "$baseUrl/api/status?token=QL006"
+    Assert-True ($pOn.Status -eq 200 -and $pOn.Json.paused -eq $true) "P3 pause -> 200 paused=true" $pOn.Body
+    Assert-True ($joinPaused.Status -eq 503 -and $joinPaused.Json.paused -eq $true) "P3 join while paused -> 503" $joinPaused.Body
+    Assert-True ($stPaused.Status -eq 200 -and $stPaused.Json.paused -eq $true) "P3 status reports paused=true" $stPaused.Body
+
+    Stop-TestServer $serverProc
+    $serverProc = $null
+    $serverProc = Start-TestServer $testDb
+    $joinStillPaused = Invoke-Api "POST" "$baseUrl/api/join"
+    $pOff = Invoke-Api "POST" "$baseUrl/api/resume"
+    $joinResumed = Invoke-Api "POST" "$baseUrl/api/join"
+    Assert-True ($joinStillPaused.Status -eq 503) "P3 paused state persisted across restart -> 503" $joinStillPaused.Body
+    Assert-True ($pOff.Status -eq 200 -and $pOff.Json.paused -eq $false) "P3 resume -> 200 paused=false" $pOff.Body
+    Assert-True ($joinResumed.Status -eq 200 -and $joinResumed.Json.token -eq "QL008") "P3 join works after resume (QL008)" $joinResumed.Body
+
+    # Staff Authorization test with QUEUELESS_STAFF_KEY enabled
+    Write-Host "`n--- PHASE 3: Staff Authorization (QUEUELESS_STAFF_KEY) ---"
+    Stop-TestServer $serverProc
+    $serverProc = $null
+    $staffKey = "test-secret-key-42"
+    $serverProc = Start-TestServer $testDb $staffKey
+    $uQueue = Invoke-Api "GET" "$baseUrl/api/queue"
+    $uCall = Invoke-Api "POST" "$baseUrl/api/call-next"
+    $uServe = Invoke-Api "POST" "$baseUrl/api/serve?token=QL006"
+    $uSkip = Invoke-Api "POST" "$baseUrl/api/skip?token=QL006"
+    $uPause = Invoke-Api "POST" "$baseUrl/api/pause"
+    $uResume = Invoke-Api "POST" "$baseUrl/api/resume"
+    $badKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = "wrong-key" }
+    $goodKey = Invoke-Api "GET" "$baseUrl/api/queue" $null @{ "X-Staff-Key" = $staffKey }
+    Assert-True ($uQueue.Status -eq 401 -and $uCall.Status -eq 401 -and $uServe.Status -eq 401 -and $uSkip.Status -eq 401 -and $uPause.Status -eq 401 -and $uResume.Status -eq 401) "P3 unauthenticated staff endpoints -> 401" "q=$($uQueue.Status) c=$($uCall.Status) sv=$($uServe.Status) sk=$($uSkip.Status) p=$($uPause.Status) r=$($uResume.Status)"
+    Assert-True ($badKey.Status -eq 401) "P3 wrong X-Staff-Key -> 401" $badKey.Body
+    Assert-True ($goodKey.Status -eq 200 -and $goodKey.Json.authRequired -eq $true) "P3 valid X-Staff-Key -> 200 authRequired=true" $goodKey.Body
+
+    # Bonus: Backward compatibility check on a COPY of the real existing database
     Write-Host "`n--- BONUS: Backward compatibility with existing database/queueless.db (via copy) ---"
     Stop-TestServer $serverProc
     $serverProc = $null
@@ -222,6 +299,7 @@ try {
     Stop-TestServer $serverProc
     Remove-Item Env:QUEUELESS_DB_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:QUEUELESS_PORT -ErrorAction SilentlyContinue
+    Remove-Item Env:QUEUELESS_STAFF_KEY -ErrorAction SilentlyContinue
     Remove-Item $testDb -ErrorAction SilentlyContinue
     Remove-Item $copyDb -ErrorAction SilentlyContinue
 }
