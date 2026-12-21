@@ -47,6 +47,7 @@ RUN if [ "$DB_BACKEND" = "postgres" ]; then \
       gcc -std=c11 -O2 -Wall -Wextra -Werror \
         -DQUEUELESS_USE_PG \
         -Ibackend/include \
+        -I/usr/include/postgresql \
         -I"/tmp/civetweb-${CIVETWEB_VERSION}/include" \
         backend/src/server.c \
         backend/src/queue.c \
